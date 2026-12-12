@@ -3,17 +3,20 @@
 Bot de cadena de palabras para el servidor TKA, mejor que el Word Chain
 actual:
 
-- **Un solo canal, 12 idiomas mezclados** en la misma cadena:
-  español, inglés, polaco, rumano, francés, alemán, portugués,
-  italiano, neerlandés, turco, ruso y ucraniano. Una palabra vale
-  si está en cualquiera de los diccionarios habilitados (un admin
-  puede deshabilitar los que no quiera). El bot actual limita mucho
-  más los idiomas.
+- **Un solo canal, español, polaco e inglés mezclados** en la
+  misma cadena. Una palabra vale si está en cualquiera de los
+  diccionarios habilitados (un admin puede deshabilitar los que
+  no quiera). El código queda preparado para reactivar más
+  idiomas (ver `data/FUENTES.md`).
 - **Idioma de respuesta personal**: cada jugador elige con
   `/cadena mi-idioma` en qué idioma le responde el bot; si no
   elige, responde en el idioma de su palabra.
-- **Diccionario real** (40.000 palabras frecuentes por idioma):
-  las palabras inventadas no cuentan.
+- **Diccionarios completos en disco** (3,1 millones de palabras
+  entre los tres idiomas, sin filtro de contenido): las palabras
+  inventadas no cuentan. Se consultan con mmap + búsqueda binaria,
+  sin cargarlas en RAM (~13 MB de RSS al arrancar; Render free da
+  512 MB). Un admin puede agregar/quitar palabras sueltas con
+  `/cadena palabra`.
 - **Responde a cada jugada**, estilo Word Chain Bot: ✅ y mensaje
   breve con la cadena, la siguiente letra, tu racha y tus puntos
   si la palabra vale; ❌ con la razón y la letra que toca si no.
@@ -22,9 +25,8 @@ actual:
   **récords** de cadena por canal y del servidor.
 - **Modo estricto** opcional por canal: un error rompe la cadena.
   Sin modo estricto, el error se marca con ❌ y la cadena sigue.
-- Los acentos no importan (á = a, ż = z, ł = l, ş = s, ğ = g,
-  ı = i), pero la **ñ** es distinta de la n y el cirílico (ru/uk)
-  se mantiene tal cual.
+- Los acentos no importan (á = a, ż = z, ł = l), pero la **ñ**
+  es distinta de la n.
 - Las estadísticas sobreviven a los reinicios de Render free:
   se sincronizan a un mensaje fijado (ver abajo).
 
@@ -41,11 +43,12 @@ actual:
 
 | Comando | Qué hace | Quién |
 |---|---|---|
-| `/cadena iniciar [idiomas]` | Activa el juego en el canal y pone la primera palabra. Sin argumento: los 12 idiomas. Opcional: lista separada por coma (`es,en,pl,ro`) | Admin |
+| `/cadena iniciar [idiomas]` | Activa el juego en el canal y pone la primera palabra. Sin argumento: español, polaco e inglés. Opcional: lista separada por coma (`es,pl`) | Admin |
 | `/cadena idioma <idiomas>` | Deja habilitados solo esos idiomas en el canal y reinicia la cadena | Admin |
 | `/cadena mi-idioma <idioma>` | Elige tu idioma de respuesta personal (o `auto`: el idioma de tu palabra) | Todos |
 | `/cadena modo <estricto>` | `true`: un error rompe la cadena. `false`: solo se marca | Admin |
 | `/cadena reiniciar` | Reinicia la cadena del canal | Admin |
+| `/cadena palabra agregar\|quitar <palabra> <idioma>` | Agrega o quita una palabra del diccionario (es/pl/en/todos); queda guardada tras reinicios | Admin |
 | `/cadena reglas` | Muestra las reglas | Todos |
 | `/cadena racha [jugador]` | Racha, puntos, aciertos y errores | Todos |
 | `/cadena top` | Tabla de líderes y récords | Todos |
@@ -53,7 +56,8 @@ actual:
 Los mensajes para cada jugador salen en su idioma personal
 (`/cadena mi-idioma`); si no eligió, en el idioma del diccionario
 donde encajó su palabra, y si encaja en varios, en español.
-Hay textos completos (errores, reglas, racha, top) en los 12 idiomas.
+Hay textos completos (errores, reglas, racha, top) en español,
+polaco e inglés (y preparados los de otros 9 idiomas).
 
 ## Crear la app de Discord
 
@@ -98,11 +102,11 @@ desarrollador, luego clic derecho en el canal → Copiar ID del canal.
 > mensaje fijado de `STATS_CHANNEL_ID` y se restauran al arrancar.
 > Ojo: en el mensaje fijado caben los 100 usuarios con más puntos.
 
-## Agregar un idioma nuevo
+## Reactivar otro idioma
 
-1. Deja su lista en `data/<codigo>.txt` (una palabra por línea).
-2. Añade el código a `IDIOMAS_DISPONIBLES` en `juego.py`.
-3. Añade sus textos en `i18n.py` (opcional; si falta, usa español).
+Ver `data/FUENTES.md`: genera su lista completa ordenada con
+`tools_limpiar.py`, añade el código a `IDIOMAS_DISPONIBLES` en
+`juego.py` y su opción a `/cadena mi-idioma` en `main.py`.
 
 ## Pruebas
 
@@ -110,17 +114,18 @@ desarrollador, luego clic derecho en el canal → Copiar ID del canal.
 python3 tests/test_juego.py
 ```
 
-Prueba la lógica completa sin Discord: normalización (12 idiomas,
-incluido cirílico y turco), validación, cadena mezclada, detección
-de idioma de la palabra, idioma de respuesta personal, turnos,
-repeticiones, rachas, puntos, modo estricto y el snapshot de
-persistencia.
+Prueba la lógica completa sin Discord: normalización, diccionarios
+completos en disco (incluido «eukaliptus» en polaco), validación,
+cadena mezclada es/pl/en, detección de idioma de la palabra,
+idioma de respuesta personal, turnos, repeticiones, rachas,
+puntos, modo estricto, palabras agregadas/quitadas y el snapshot
+de persistencia.
 
 ## Estructura
 
 - `main.py` — bot de Discord, comandos, servidor web para Render
 - `juego.py` — lógica pura del juego (sin Discord)
-- `i18n.py` — textos en los 12 idiomas
+- `i18n.py` — textos en es/pl/en (preparados otros 9)
 - `persistencia.py` — SQLite + sincronización al mensaje fijado
 - `data/` — listas de palabras (ver `data/FUENTES.md`)
 - `tests/test_juego.py` — pruebas

@@ -31,12 +31,14 @@ TEXTOS = {
         "solo_admin": "Solo un administrador puede hacer eso.",
         "canal_sin_juego": "Este canal no tiene el juego activo. Usa /cadena iniciar.",
         "idiomas_validos": "Idiomas válidos: {idiomas}.",
+        "palabra_agregada": "✅ **{palabra}** agregada al diccionario ({idiomas}): ya cuenta como válida.",
+        "palabra_quitada": "🚫 **{palabra}** quitada del diccionario ({idiomas}): ya no cuenta.",
+        "palabra_sin_cambio": "ℹ️ **{palabra}** ya estaba así ({idiomas}); sin cambios.",
+        "palabra_invalida": "Escribe una sola palabra, solo letras.",
         "reglas_titulo": "🔗 Cadena TKA — Reglas",
         "reglas": (
-            "• **Un solo canal, idiomas mezclados:** puedes jugar en los "
-            "**12 idiomas** (español, inglés, polaco, rumano, francés, "
-            "alemán, portugués, italiano, neerlandés, turco, ruso y "
-            "ucraniano) en la misma cadena. Una palabra "
+            "• **Un solo canal, idiomas mezclados:** puedes jugar en "
+            "**español, polaco e inglés** en la misma cadena. Una palabra "
             "vale si está en cualquiera de los diccionarios habilitados.\n"
             "• Escribe una palabra que empiece con la **última letra** de la anterior.\n"
             "• Sin repetir palabras en la misma cadena.\n"
@@ -48,7 +50,7 @@ TEXTOS = {
             "• Puntos: 1 por letra, +5 si la palabra tiene 8+ letras.\n"
             "• Un error corta tu racha personal.\n"
             "• Elige tu idioma de respuesta con **/cadena mi-idioma** "
-            "(12 idiomas). Si no eliges, te respondo en el "
+            "Si no eliges, te respondo en el "
             "idioma de tu palabra.\n\n"
             "**Este canal:** idiomas {idiomas} · modo estricto: {estricto}\n"
             "Comandos: /cadena racha · /cadena top · /cadena mi-idioma"
@@ -90,12 +92,14 @@ TEXTOS = {
         "solo_admin": "Only an administrator can do that.",
         "canal_sin_juego": "This channel doesn't have the game active. Use /cadena iniciar.",
         "idiomas_validos": "Valid languages: {idiomas}.",
+        "palabra_agregada": "✅ **{palabra}** added to the dictionary ({idiomas}): it now counts.",
+        "palabra_quitada": "🚫 **{palabra}** removed from the dictionary ({idiomas}): it no longer counts.",
+        "palabra_sin_cambio": "ℹ️ **{palabra}** was already like that ({idiomas}); no changes.",
+        "palabra_invalida": "Write a single word, letters only.",
         "reglas_titulo": "🔗 Cadena TKA — Rules",
         "reglas": (
-            "• **One channel, mixed languages:** you can play in all "
-            "**12 languages** (Spanish, English, Polish, Romanian, "
-            "French, German, Portuguese, Italian, Dutch, Turkish, "
-            "Russian and Ukrainian) in the same chain. A word "
+            "• **One channel, mixed languages:** you can play in "
+            "**Spanish, Polish and English** in the same chain. A word "
             "counts if it's in any of the enabled dictionaries.\n"
             "• Write a word that starts with the **last letter** of the previous one.\n"
             "• No repeating words in the same chain.\n"
@@ -107,7 +111,7 @@ TEXTOS = {
             "• Points: 1 per letter, +5 if the word has 8+ letters.\n"
             "• A mistake cuts your personal streak.\n"
             "• Choose your reply language with **/cadena mi-idioma** "
-            "(12 languages). If you don't choose, I'll reply "
+            "If you don't choose, I'll reply "
             "in the language of your word.\n\n"
             "**This channel:** languages {idiomas} · strict mode: {estricto}\n"
             "Commands: /cadena racha · /cadena top · /cadena mi-idioma"
@@ -149,12 +153,14 @@ TEXTOS = {
         "solo_admin": "Tylko administrator może to zrobić.",
         "canal_sin_juego": "Na tym kanale gra nie jest aktywna. Użyj /cadena iniciar.",
         "idiomas_validos": "Dostępne języki: {idiomas}.",
+        "palabra_agregada": "✅ **{palabra}** dodano do słownika ({idiomas}): już się liczy.",
+        "palabra_quitada": "🚫 **{palabra}** usunięto ze słownika ({idiomas}): już się nie liczy.",
+        "palabra_sin_cambio": "ℹ️ **{palabra}** już tak było ({idiomas}); bez zmian.",
+        "palabra_invalida": "Wpisz jedno słowo, tylko litery.",
         "reglas_titulo": "🔗 Cadena TKA — Zasady",
         "reglas": (
-            "• **Jeden kanał, języki mieszane:** możesz grać we wszystkich "
-            "**12 językach** (hiszpański, angielski, polski, rumuński, "
-            "francuski, niemiecki, portugalski, włoski, niderlandzki, "
-            "turecki, rosyjski i ukraiński) w tym samym łańcuchu. "
+            "• **Jeden kanał, języki mieszane:** możesz grać po "
+            "**hiszpańsku, polsku i angielsku** w tym samym łańcuchu. "
             "Słowo liczy się, jeśli jest w którymkolwiek włączonym słowniku.\n"
             "• Wpisz słowo zaczynające się na **ostatnią literę** poprzedniego.\n"
             "• Bez powtarzania słów w tym samym łańcuchu.\n"
@@ -166,7 +172,7 @@ TEXTOS = {
             "• Punkty: 1 za literę, +5 jeśli słowo ma 8+ liter.\n"
             "• Błąd przerywa Twoją osobistą serię.\n"
             "• Wybierz język odpowiedzi komendą **/cadena mi-idioma** "
-            "(12 języków). Jeśli nie wybierzesz, "
+            "Jeśli nie wybierzesz, "
             "odpowiem w języku Twojego słowa.\n\n"
             "**Ten kanał:** języki {idiomas} · tryb ścisły: {estricto}\n"
             "Komendy: /cadena racha · /cadena top · /cadena mi-idioma"
@@ -377,6 +383,10 @@ TEXTOS = {
         "solo_admin": "Só um administrador pode fazer isso.",
         "canal_sin_juego": "Este canal não tem o jogo ativo. Usa /cadena iniciar.",
         "idiomas_validos": "Idiomas válidos: {idiomas}.",
+        "palabra_agregada": "✅ **{palabra}** agregada al diccionario ({idiomas}): ya cuenta como válida.",
+        "palabra_quitada": "🚫 **{palabra}** quitada del diccionario ({idiomas}): ya no cuenta.",
+        "palabra_sin_cambio": "ℹ️ **{palabra}** ya estaba así ({idiomas}); sin cambios.",
+        "palabra_invalida": "Escribe una sola palabra, solo letras.",
         "reglas_titulo": "🔗 Cadena TKA — Regras",
         "reglas": (
             "• **Um só canal, idiomas misturados:** podes jogar em todos "

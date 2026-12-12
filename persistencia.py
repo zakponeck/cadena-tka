@@ -31,9 +31,16 @@ class Almacen:
         self.conexion.execute(
             "CREATE TABLE IF NOT EXISTS usuarios "
             "(user_id INTEGER PRIMARY KEY, datos TEXT)")
+        self.conexion.execute(
+            "CREATE TABLE IF NOT EXISTS extras "
+            "(id INTEGER PRIMARY KEY, datos TEXT)")
         self.conexion.commit()
         self.canales = {}    # channel_id -> EstadoCanal
         self.usuarios = {}   # user_id -> EstadisticasUsuario
+        # Palabras agregadas/quitadas por admin (/cadena palabra),
+        # por idioma, normalizadas. Se persisten aquí y en el snapshot.
+        self.palabras_agregadas = {i: set() for i in IDIOMAS_DISPONIBLES}
+        self.palabras_quitadas = {i: set() for i in IDIOMAS_DISPONIBLES}
         self._ultima_sincronizacion = 0.0
         self._sincronizacion_pendiente = False
         self._cargar_sqlite()
@@ -46,6 +53,50 @@ class Almacen:
         for user_id, datos in self.conexion.execute(
                 "SELECT user_id, datos FROM usuarios"):
             self.usuarios[user_id] = EstadisticasUsuario.desde_dict(json.loads(datos))
+        fila = self.conexion.execute(
+            "SELECT datos FROM extras WHERE id = 1").fetchone()
+        if fila:
+            self._cargar_extras(json.loads(fila[0]))
+
+    def _cargar_extras(self, datos: dict):
+        for idioma in IDIOMAS_DISPONIBLES:
+            self.palabras_agregadas[idioma] = set(
+                datos.get("agregadas", {}).get(idioma, []))
+            self.palabras_quitadas[idioma] = set(
+                datos.get("quitadas", {}).get(idioma, []))
+
+    def _extras_a_dict(self) -> dict:
+        return {
+            "agregadas": {i: sorted(s) for i, s in
+                          self.palabras_agregadas.items() if s},
+            "quitadas": {i: sorted(s) for i, s in
+                         self.palabras_quitadas.items() if s},
+        }
+
+    def guardar_extras(self):
+        self.conexion.execute(
+            "INSERT OR REPLACE INTO extras VALUES (1, ?)",
+            (json.dumps(self._extras_a_dict()),))
+        self.conexion.commit()
+        self._sincronizacion_pendiente = True
+
+    def agregar_palabra(self, idioma: str, palabra_normalizada: str) -> bool:
+        """True si cambió algo (no estaba ya agregada)."""
+        cambio = (palabra_normalizada
+                  not in self.palabras_agregadas[idioma])
+        self.palabras_agregadas[idioma].add(palabra_normalizada)
+        self.palabras_quitadas[idioma].discard(palabra_normalizada)
+        self.guardar_extras()
+        return cambio
+
+    def quitar_palabra(self, idioma: str, palabra_normalizada: str) -> bool:
+        """True si cambió algo (no estaba ya quitada)."""
+        cambio = (palabra_normalizada
+                  not in self.palabras_quitadas[idioma])
+        self.palabras_quitadas[idioma].add(palabra_normalizada)
+        self.palabras_agregadas[idioma].discard(palabra_normalizada)
+        self.guardar_extras()
+        return cambio
 
     def guardar_canal(self, channel_id: int):
         estado = self.canales[channel_id]
@@ -92,6 +143,8 @@ class Almacen:
                 str(uid): stats.idioma_respuesta
                 for uid, stats in self.usuarios.items()
                 if stats.idioma_respuesta},
+            # Palabras agregadas/quitadas por admin (/cadena palabra)
+            "extras": self._extras_a_dict(),
         }
         return json.dumps(datos, ensure_ascii=False, separators=(",", ":"))
 
@@ -110,6 +163,7 @@ class Almacen:
         for uid, idioma in datos.get("idiomas_usuarios", {}).items():
             self.obtener_usuario(int(uid)).idioma_respuesta = (
                 idioma if idioma in IDIOMAS_DISPONIBLES else "")
+        self._cargar_extras(datos.get("extras", {}))
         self.conexion.execute("DELETE FROM canales")
         self.conexion.execute("DELETE FROM usuarios")
         for cid, estado in self.canales.items():
@@ -118,6 +172,9 @@ class Almacen:
         for uid, stats in self.usuarios.items():
             self.conexion.execute("INSERT INTO usuarios VALUES (?, ?)",
                                   (uid, json.dumps(stats.a_dict())))
+        self.conexion.execute(
+            "INSERT OR REPLACE INTO extras VALUES (1, ?)",
+            (json.dumps(self._extras_a_dict()),))
         self.conexion.commit()
 
     @staticmethod

@@ -1,9 +1,9 @@
 """Cadena TKA — bot de cadena de palabras para el servidor TKA.
 
 Mejoras frente al Word Chain actual:
-- UN solo canal de juego con 12 idiomas mezclados en la misma
-  cadena (es, en, pl, ro, fr, de, pt, it, nl, tr, ru, uk; un
-  admin puede deshabilitar los que no quiera).
+- UN solo canal de juego con español, polaco e inglés mezclados
+  en la misma cadena (un admin puede deshabilitar los que no
+  quiera; el código queda preparado para reactivar más idiomas).
 - Cada jugador elige su idioma de respuesta con /cadena mi-idioma;
   si no eligió, el bot responde en el idioma de su palabra.
 - Validación contra diccionario real (data/<idioma>.txt).
@@ -26,16 +26,23 @@ from discord import app_commands
 from discord.ext import tasks
 
 from i18n import NOMBRES_IDIOMA, texto
-from juego import (IDIOMAS_DEFECTO, EstadoCanal, cargar_diccionarios,
-                   enviar_respuesta_jugada, es_palabra_simple,
-                   formatear_respuesta_invalida,
+from juego import (IDIOMAS_DEFECTO, DiccionarioConExtras, EstadoCanal,
+                   cargar_diccionarios, enviar_respuesta_jugada,
+                   es_palabra_simple, formatear_respuesta_invalida,
                    formatear_respuesta_valida, idioma_respuesta_para,
-                   procesar_jugada)
+                   normalizar, procesar_jugada)
 from persistencia import Almacen
 
 CARPETA = os.path.dirname(os.path.abspath(__file__))
-DICCIONARIOS = cargar_diccionarios(os.path.join(CARPETA, "data"))
 ALMACEN = Almacen(os.path.join(CARPETA, "cadena_tka.sqlite"))
+# Diccionarios completos en disco (mmap, sin cargar en RAM) con la
+# capa de palabras agregadas/quitadas por admin (/cadena palabra).
+DICCIONARIOS = {
+    idioma: DiccionarioConExtras(
+        dicc, ALMACEN.palabras_agregadas[idioma],
+        ALMACEN.palabras_quitadas[idioma])
+    for idioma, dicc in cargar_diccionarios(
+        os.path.join(CARPETA, "data")).items()}
 STATS_CHANNEL_ID = int(os.environ.get("STATS_CHANNEL_ID") or 0)
 
 intents = discord.Intents.default()
@@ -187,7 +194,7 @@ async def on_ready():
         sincronizar_fijado.start()
     await arbol.sync()
     print(f"Cadena TKA conectado como {bot.user} "
-          f"(diccionarios: {', '.join(f'{i}={len(d)}' for i, d in DICCIONARIOS.items())})")
+          f"(diccionarios en disco: {', '.join(DICCIONARIOS)})")
 
 
 @bot.event
@@ -276,7 +283,7 @@ async def _estado_o_aviso(interaccion: discord.Interaction):
 
 
 @grupo.command(name="iniciar", description="Activa el juego en este canal y pone la primera palabra")
-@app_commands.describe(idiomas="Idiomas habilitados separados por coma (es,en,pl,ro,fr,de,pt,it,nl,tr,ru,uk). Defecto: todos")
+@app_commands.describe(idiomas="Idiomas habilitados separados por coma (es,pl,en). Defecto: los tres")
 async def iniciar(interaccion: discord.Interaction, idiomas: str = ""):
     await esperar_restauracion()
     if not await _solo_admin(interaccion):
@@ -324,15 +331,6 @@ async def idioma(interaccion: discord.Interaction, idiomas: str):
     app_commands.Choice(name="Español", value="es"),
     app_commands.Choice(name="English", value="en"),
     app_commands.Choice(name="Polski", value="pl"),
-    app_commands.Choice(name="Română", value="ro"),
-    app_commands.Choice(name="Français", value="fr"),
-    app_commands.Choice(name="Deutsch", value="de"),
-    app_commands.Choice(name="Português", value="pt"),
-    app_commands.Choice(name="Italiano", value="it"),
-    app_commands.Choice(name="Nederlands", value="nl"),
-    app_commands.Choice(name="Türkçe", value="tr"),
-    app_commands.Choice(name="Русский", value="ru"),
-    app_commands.Choice(name="Українська", value="uk"),
     app_commands.Choice(name="Automático / Auto", value="auto"),
 ])
 async def mi_idioma(interaccion: discord.Interaction,
@@ -376,6 +374,47 @@ async def reiniciar(interaccion: discord.Interaction):
     ALMACEN.guardar_canal(interaccion.channel.id)
     await interaccion.response.send_message(embed=_embed_inicio(
         idioma_para(interaccion.user.id, estado), estado, primera))
+
+
+@grupo.command(name="palabra", description="Agrega o quita una palabra del diccionario (admin)")
+@app_commands.describe(
+    accion="agregar: la palabra contará como válida; quitar: dejará de contar",
+    palabra="La palabra, una sola y solo letras",
+    idioma="Idioma al que aplica, o todos")
+@app_commands.choices(
+    accion=[app_commands.Choice(name="agregar", value="agregar"),
+            app_commands.Choice(name="quitar", value="quitar")],
+    idioma=[app_commands.Choice(name="Español", value="es"),
+            app_commands.Choice(name="Polski", value="pl"),
+            app_commands.Choice(name="English", value="en"),
+            app_commands.Choice(name="Todos", value="todos")])
+async def palabra(interaccion: discord.Interaction,
+                  accion: app_commands.Choice[str], palabra: str,
+                  idioma: app_commands.Choice[str]):
+    await esperar_restauracion()
+    if not await _solo_admin(interaccion):
+        return
+    estado = ALMACEN.obtener_canal(interaccion.channel.id)
+    idioma_resp = idioma_para(interaccion.user.id, estado)
+    limpia = palabra.strip().strip("¡!¿?.,;:\"'()")
+    if not es_palabra_simple(limpia):
+        await interaccion.response.send_message(
+            texto(idioma_resp, "palabra_invalida"), ephemeral=True)
+        return
+    normalizada = normalizar(limpia)
+    idiomas = (list(DICCIONARIOS) if idioma.value == "todos"
+               else [idioma.value])
+    cambio = False
+    for i in idiomas:
+        if accion.value == "agregar":
+            cambio = ALMACEN.agregar_palabra(i, normalizada) or cambio
+        else:
+            cambio = ALMACEN.quitar_palabra(i, normalizada) or cambio
+    clave = ("palabra_agregada" if accion.value == "agregar"
+             else "palabra_quitada") if cambio else "palabra_sin_cambio"
+    await interaccion.response.send_message(
+        texto(idioma_resp, clave, palabra=normalizada,
+              idiomas=", ".join(idiomas)), ephemeral=True)
 
 
 @grupo.command(name="reglas", description="Muestra las reglas del juego")

@@ -9,6 +9,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from i18n import TEXTOS
 from juego import (IDIOMAS_DISPONIBLES, PALABRAS_INICIO, Diccionario,
+                   DiccionarioConExtras,
                    EstadoCanal, EstadisticasUsuario, cargar_diccionarios,
                    detectar_idioma_palabra, enviar_respuesta_jugada,
                    formatear_respuesta_invalida,
@@ -46,20 +47,18 @@ comprobar("cirílico ї se conserva", normalizar("Їжа") == "їжа")
 # --- Diccionarios reales del repo ---
 diccionarios = cargar_diccionarios(
     os.path.join(os.path.dirname(__file__), "..", "data"))
-comprobar("12 idiomas cargados", set(diccionarios) == set(IDIOMAS_DISPONIBLES))
+comprobar("solo es/pl/en cargados", set(diccionarios) == {"es", "pl", "en"})
+comprobar("diccionarios completos (>900k c/u)",
+          all(len(d) > 900_000 for d in diccionarios.values()))
+comprobar("eukaliptus está en pl (lista completa)",
+          diccionarios["pl"].contiene("eukaliptus"))
+# Sin filtro de contenido: una grosería común de la lista cuenta
+comprobar("grosería común incluida (sin filtro)",
+          diccionarios["es"].contiene("mierda"))
 comprobar("es tiene casa", diccionarios["es"].contiene("casa"))
 comprobar("en tiene house", diccionarios["en"].contiene("house"))
 comprobar("pl tiene dom", diccionarios["pl"].contiene("dom"))
 comprobar("inventada no está", not diccionarios["es"].contiene("xqzwkj"))
-
-# --- Una palabra válida por idioma nuevo ---
-for idioma, palabra in [("ro", "școală"), ("fr", "maison"), ("de", "haus"),
-                        ("pt", "coração"), ("it", "città"), ("nl", "huis"),
-                        ("tr", "ışık"), ("ru", "дом"), ("uk", "їжа")]:
-    est = EstadoCanal(idiomas=[idioma])
-    r = procesar_jugada(est, 1, palabra, diccionarios, EstadisticasUsuario())
-    comprobar(f"{idioma}: «{palabra}» válida", r.valida)
-    comprobar(f"{idioma}: idioma detectado", r.idioma_palabra == idioma)
 
 # --- Juego básico en español ---
 estado = EstadoCanal(idiomas=["es"])
@@ -100,20 +99,20 @@ comprobar("żaba válida en polaco", r.valida)
 r = procesar_jugada(estado_pl, 2, "auto", diccionarios, EstadisticasUsuario())
 comprobar("auto tras żaba (a)", r.valida)
 
-# --- Un solo canal, idiomas mezclados (defecto: los 12) ---
+# --- Un solo canal, idiomas mezclados (defecto: es/pl/en) ---
 estado_mix = EstadoCanal()
-comprobar("defecto: 12 idiomas habilitados",
-          estado_mix.idiomas == list(IDIOMAS_DISPONIBLES))
-cadena_mix = ["haus", "școală", "auto", "ocean", "noche", "elephant",
-              "tiempo"]  # de -> ro -> ... -> en/fr -> es
+comprobar("defecto: es/pl/en habilitados",
+          estado_mix.idiomas == ["es", "pl", "en"])
+cadena_mix = ["casa", "auto", "ocean", "noche", "elephant",
+              "tiempo"]  # es -> pl/en -> en -> es -> en -> es
 ok_mix = True
 for i, palabra in enumerate(cadena_mix):
     r = procesar_jugada(estado_mix, 1 + i % 2, palabra, diccionarios,
                         EstadisticasUsuario())
     ok_mix = ok_mix and r.valida
-comprobar("cadena mezclada de/ro/en/es válida", ok_mix)
-comprobar("haus se detecta alemán",
-          detectar_idioma_palabra("haus", estado_mix, diccionarios) == "de")
+comprobar("cadena mezclada es/pl/en válida", ok_mix)
+comprobar("eukaliptus se detecta polaco",
+          detectar_idioma_palabra("eukaliptus", estado_mix, diccionarios) == "pl")
 comprobar("tiempo se detecta español",
           detectar_idioma_palabra("tiempo", estado_mix, diccionarios) == "es")
 comprobar("casa (en muchos) -> defecto del canal es",
@@ -125,19 +124,21 @@ comprobar("inventada no se detecta",
 sin_eleccion = EstadisticasUsuario()
 con_eleccion = EstadisticasUsuario(idioma_respuesta="pl")
 comprobar("sin elección: idioma de la palabra",
-          idioma_respuesta_para(sin_eleccion, estado_mix, "de") == "de")
+          idioma_respuesta_para(sin_eleccion, estado_mix, "en") == "en")
 comprobar("sin elección ni palabra: defecto es",
           idioma_respuesta_para(sin_eleccion, estado_mix, "") == "es")
 comprobar("elección personal manda sobre la palabra",
-          idioma_respuesta_para(con_eleccion, estado_mix, "de") == "pl")
+          idioma_respuesta_para(con_eleccion, estado_mix, "en") == "pl")
 
-# --- Textos en los 12 idiomas ---
+# --- Textos en los idiomas activos (es/pl/en) ---
 claves = set(TEXTOS["es"])
-comprobar("textos completos en 12 idiomas",
-          set(TEXTOS) == set(IDIOMAS_DISPONIBLES)
-          and all(set(t) == claves for t in TEXTOS.values()))
-comprobar("reglas mencionan mi-idioma en los 12",
-          all("/cadena mi-idioma" in t["reglas"] for t in TEXTOS.values()))
+comprobar("textos completos en es/pl/en",
+          all(set(TEXTOS[i]) == claves for i in IDIOMAS_DISPONIBLES))
+comprobar("reglas mencionan mi-idioma en es/pl/en",
+          all("/cadena mi-idioma" in TEXTOS[i]["reglas"]
+              for i in IDIOMAS_DISPONIBLES))
+comprobar("reglas ya no anuncian 12 idiomas",
+          all("12" not in TEXTOS[i]["reglas"] for i in IDIOMAS_DISPONIBLES))
 
 # --- Rachas y puntos ---
 estado4 = EstadoCanal(idiomas=["es"])
@@ -169,8 +170,8 @@ almacen = Almacen(":memory:")
 almacen.canales[123] = EstadoCanal(idiomas=["pl"], record=17,
                                    cadena=["dom", "mama"], ultimo_usuario=7)
 almacen.usuarios[7] = EstadisticasUsuario(puntos=50, mejor_racha=9,
-                                          idioma_respuesta="uk")
-almacen.usuarios[8] = EstadisticasUsuario(idioma_respuesta="tr")  # sin puntos
+                                          idioma_respuesta="pl")
+almacen.usuarios[8] = EstadisticasUsuario(idioma_respuesta="en")  # sin puntos
 texto_fijado = almacen.texto_mensaje_fijado()
 datos = Almacen.extraer_snapshot(texto_fijado)
 comprobar("snapshot se extrae del mensaje", datos is not None)
@@ -180,9 +181,9 @@ comprobar("canal restaurado", almacen2.canales[123].record == 17
           and almacen2.canales[123].idiomas == ["pl"])
 comprobar("usuario restaurado", almacen2.usuarios[7].puntos == 50)
 comprobar("idioma personal restaurado",
-          almacen2.usuarios[7].idioma_respuesta == "uk")
+          almacen2.usuarios[7].idioma_respuesta == "pl")
 comprobar("idioma personal sin puntos también se guarda",
-          almacen2.usuarios[8].idioma_respuesta == "tr")
+          almacen2.usuarios[8].idioma_respuesta == "en")
 comprobar("mensaje ajeno no es snapshot",
           Almacen.extraer_snapshot("hola mundo") is None)
 
@@ -240,12 +241,12 @@ comprobar("récord en la respuesta válida",
           .endswith("🏆 ¡Nuevo récord del canal!"))
 # Las claves nuevas existen en los 12 idiomas (ya cubierto arriba por
 # igualdad de claves) y el inicio trae palabra, letra e idiomas
-comprobar("inicio menciona mi-idioma en los 12",
-          all("/cadena mi-idioma" in t["cadena_iniciada"]
-              and "{palabra}" in t["cadena_iniciada"]
-              and "{letra}" in t["cadena_iniciada"]
-              and "{idiomas}" in t["cadena_iniciada"]
-              for t in TEXTOS.values()))
+comprobar("inicio menciona mi-idioma en es/pl/en",
+          all("/cadena mi-idioma" in TEXTOS[i]["cadena_iniciada"]
+              and "{palabra}" in TEXTOS[i]["cadena_iniciada"]
+              and "{letra}" in TEXTOS[i]["cadena_iniciada"]
+              and "{idiomas}" in TEXTOS[i]["cadena_iniciada"]
+              for i in IDIOMAS_DISPONIBLES))
 
 # --- Primera palabra común de 4-6 letras (nada de "doris") ---
 for idioma in IDIOMAS_DISPONIBLES:
@@ -385,6 +386,58 @@ comprobar("bug2: estadísticas e idioma personal restaurados",
 r = procesar_jugada(restaurado, 222, "oso", diccionarios,
                     EstadisticasUsuario())
 comprobar("bug2: se puede seguir jugando tras restaurar", r.valida)
+
+
+# --- Config guardada con 12 idiomas se filtra a es/pl/en ---
+viejo = EstadoCanal.desde_dict({
+    "idiomas": ["es", "en", "pl", "ro", "fr", "de", "pt", "it",
+                "nl", "tr", "ru", "uk"],
+    "cadena": ["tierra", "amigo"], "ultimo_usuario": 5, "record": 9})
+comprobar("config de 12 idiomas queda en es/pl/en",
+          viejo.idiomas == ["es", "en", "pl"]
+          and viejo.cadena == ["tierra", "amigo"] and viejo.record == 9)
+comprobar("config sin idiomas activos vuelve al defecto",
+          EstadoCanal.desde_dict({"idiomas": ["ro", "fr"]}).idiomas
+          == ["es", "pl", "en"])
+
+# --- /cadena palabra: agregar/quitar con persistencia ---
+almacen_x = Almacen(":memory:")
+dicc_x = {i: DiccionarioConExtras(d, almacen_x.palabras_agregadas[i],
+                                  almacen_x.palabras_quitadas[i])
+          for i, d in diccionarios.items()}
+comprobar("inventada no cuenta antes de agregar",
+          not dicc_x["es"].contiene("xqzwkj"))
+comprobar("agregar cambia", almacen_x.agregar_palabra("es", "xqzwkj"))
+comprobar("agregada ya cuenta", dicc_x["es"].contiene("xqzwkj"))
+comprobar("agregar dos veces no cambia",
+          not almacen_x.agregar_palabra("es", "xqzwkj"))
+comprobar("quitar palabra del diccionario cambia",
+          almacen_x.quitar_palabra("es", "casa"))
+comprobar("quitada ya no cuenta", not dicc_x["es"].contiene("casa"))
+comprobar("quitar no afecta a otro idioma",
+          dicc_x["pl"].contiene("casa") == diccionarios["pl"].contiene("casa"))
+comprobar("re-agregar restaura", almacen_x.agregar_palabra("es", "casa")
+          and dicc_x["es"].contiene("casa"))
+# Persistencia en snapshot (sobrevive reinicio de Render)
+almacen_x.quitar_palabra("pl", "dom")
+datos_x = Almacen.extraer_snapshot(almacen_x.texto_mensaje_fijado())
+almacen_y = Almacen(":memory:")
+almacen_y.restaurar_desde_snapshot(datos_x)
+comprobar("extras restaurados del snapshot",
+          almacen_y.palabras_agregadas["es"] == {"xqzwkj", "casa"}
+          and almacen_y.palabras_quitadas["pl"] == {"dom"})
+dicc_y = {i: DiccionarioConExtras(d, almacen_y.palabras_agregadas[i],
+                                  almacen_y.palabras_quitadas[i])
+          for i, d in diccionarios.items()}
+comprobar("tras restaurar, agregada cuenta y quitada no",
+          dicc_y["es"].contiene("xqzwkj")
+          and not dicc_y["pl"].contiene("dom"))
+# Jugada real con eukaliptus (el caso de Anufa) y con agregada
+estado_eu = EstadoCanal(cadena=["serpiente"], ultimo_usuario=9)
+r = procesar_jugada(estado_eu, 1, "Eukaliptus", diccionarios,
+                    EstadisticasUsuario())
+comprobar("Eukaliptus válido tras serpiente (e)",
+          r.valida and r.idioma_palabra == "pl")
 
 
 print()

@@ -1,13 +1,18 @@
 """Lógica pura del juego Cadena TKA (sin Discord, testeable).
 
-Un solo canal de juego acepta por defecto 12 idiomas mezclados
-(es, en, pl, ro, fr, de, pt, it, nl, tr, ru, uk) en la misma
-cadena: una palabra es válida si está en
-cualquiera de los diccionarios habilitados del canal. Cada jugador
-puede elegir su idioma de respuesta (/cadena mi-idioma); si no
-eligió, el bot responde en el idioma del diccionario donde encajó
-su palabra (si encaja en varios, en el idioma por defecto del
-canal: español).
+Un solo canal de juego acepta por defecto español, polaco e
+inglés mezclados en la misma cadena: una palabra es válida si
+está en cualquiera de los diccionarios habilitados del canal.
+Cada jugador puede elegir su idioma de respuesta
+(/cadena mi-idioma); si no eligió, el bot responde en el idioma
+del diccionario donde encajó su palabra (si encaja en varios, en
+el idioma por defecto del canal: español).
+
+Los diccionarios son las listas COMPLETAS limpias de
+FrequencyWords (millones de palabras, sin filtro de contenido:
+también entran las groserías que traiga la lista) y se consultan
+en disco con mmap + búsqueda binaria, sin cargarlas en RAM, para
+que el bot arranque ligero en Render free (512 MB).
 
 Reglas:
 - La palabra debe empezar con la última letra de la anterior.
@@ -23,6 +28,7 @@ Reglas:
 - Puntos: 1 punto por letra; +5 de bonificación si la palabra
   tiene 8 o más letras.
 """
+import mmap
 import os
 import random
 import unicodedata
@@ -30,9 +36,15 @@ from dataclasses import dataclass, field
 
 from i18n import texto
 
-IDIOMAS_DISPONIBLES = ("es", "en", "pl", "ro", "fr", "de",
-                       "pt", "it", "nl", "tr", "ru", "uk")
-# Un solo canal, idiomas mezclados: por defecto todos juntos.
+# Idiomas activos en el despliegue (decisión de Brandon: solo los
+# más frecuentes). El código queda preparado para los 12: para
+# reactivar uno, genera su data/<idioma>.txt con tools_limpiar.py,
+# añádelo aquí y a las opciones de /cadena mi-idioma en main.py
+# (los textos i18n de los 12 ya existen).
+IDIOMAS_DISPONIBLES = ("es", "pl", "en")
+IDIOMAS_PREPARADOS = ("es", "en", "pl", "ro", "fr", "de",
+                      "pt", "it", "nl", "tr", "ru", "uk")
+# Un solo canal, idiomas mezclados: por defecto los tres juntos.
 IDIOMAS_DEFECTO = list(IDIOMAS_DISPONIBLES)
 IDIOMA_DEFECTO_CANAL = "es"
 LONGITUD_MINIMA_DEFECTO = 3
@@ -134,17 +146,109 @@ class Diccionario:
         return len(self.palabras)
 
 
-def cargar_diccionarios(carpeta_data: str) -> dict:
-    """Carga un diccionario por cada data/<idioma>.txt que exista.
+class DiccionarioDisco:
+    """Diccionario completo en disco: mmap + búsqueda binaria.
 
-    Para agregar un idioma nuevo basta dejar su lista en data/
-    y añadir su código a IDIOMAS_DISPONIBLES.
+    El archivo data/<idioma>.txt lleva las palabras normalizadas,
+    únicas y ordenadas, una por línea. No se carga en RAM: el
+    sistema operativo pagina el archivo bajo demanda y cada
+    consulta son ~24 saltos sobre el mmap (microsegundos). Así
+    caben las listas completas (millones de palabras) en Render
+    free sin sobrecargar la memoria.
+    """
+
+    def __init__(self, idioma: str, ruta: str):
+        self.idioma = idioma
+        self._archivo = open(ruta, "rb")
+        self._mm = mmap.mmap(self._archivo.fileno(), 0,
+                             access=mmap.ACCESS_READ)
+        self._total = None  # se cuenta solo si alguien pide len()
+
+    def contiene(self, palabra_normalizada: str) -> bool:
+        objetivo = palabra_normalizada.encode("utf-8")
+        mm = self._mm
+        lo, hi = 0, len(mm)
+        while lo < hi:
+            mitad = (lo + hi) // 2
+            inicio = mm.rfind(b"\n", lo, mitad) + 1
+            if inicio < lo:
+                inicio = lo
+            fin = mm.find(b"\n", inicio)
+            if fin == -1:
+                fin = len(mm)
+            palabra = mm[inicio:fin]
+            if palabra == objetivo:
+                return True
+            if objetivo < palabra:
+                hi = inicio
+            else:
+                lo = fin + 1
+        return False
+
+    def palabra_inicio(self) -> str:
+        """Primera palabra: común de 4-6 letras de la lista curada."""
+        candidatas = [p for p in PALABRAS_INICIO.get(self.idioma, [])
+                      if 4 <= len(p) <= 6 and self.contiene(p)]
+        if candidatas:
+            return random.choice(candidatas)
+        # Respaldo: muestrear líneas al azar hasta dar con una corta.
+        for _ in range(200):
+            pos = random.randrange(len(self._mm))
+            inicio = self._mm.rfind(b"\n", 0, pos) + 1
+            fin = self._mm.find(b"\n", inicio)
+            palabra = self._mm[inicio:fin].decode("utf-8", "ignore")
+            if 4 <= len(palabra) <= 6 and palabra.isalpha():
+                return palabra
+        return "casa"
+
+    def __len__(self):
+        if self._total is None:
+            # mmap no tiene .count: contar saltos por bloques de
+            # 1 MB (transitorio; las páginas son del sistema y se
+            # pueden liberar, no es RAM privada del proceso).
+            self._total = sum(
+                self._mm[i:i + (1 << 20)].count(b"\n")
+                for i in range(0, len(self._mm), 1 << 20))
+        return self._total
+
+
+class DiccionarioConExtras:
+    """Diccionario base + palabras agregadas/quitadas por un admin
+    con /cadena palabra. Los conjuntos son referencias vivas al
+    Almacen, así los cambios aplican al instante y se persisten
+    en SQLite + snapshot."""
+
+    def __init__(self, base, agregadas: set, quitadas: set):
+        self.base = base
+        self.idioma = base.idioma
+        self.agregadas = agregadas
+        self.quitadas = quitadas
+
+    def contiene(self, palabra_normalizada: str) -> bool:
+        if palabra_normalizada in self.agregadas:
+            return True
+        if palabra_normalizada in self.quitadas:
+            return False
+        return self.base.contiene(palabra_normalizada)
+
+    def palabra_inicio(self) -> str:
+        return self.base.palabra_inicio()
+
+    def __len__(self):
+        return len(self.base)
+
+
+def cargar_diccionarios(carpeta_data: str) -> dict:
+    """Un DiccionarioDisco por cada data/<idioma>.txt disponible.
+
+    Para reactivar un idioma: dejar su lista ordenada en data/ y
+    añadir su código a IDIOMAS_DISPONIBLES.
     """
     diccionarios = {}
     for idioma in IDIOMAS_DISPONIBLES:
         ruta = os.path.join(carpeta_data, f"{idioma}.txt")
         if os.path.exists(ruta):
-            diccionarios[idioma] = Diccionario.desde_archivo(idioma, ruta)
+            diccionarios[idioma] = DiccionarioDisco(idioma, ruta)
     return diccionarios
 
 
@@ -188,8 +292,13 @@ class EstadoCanal:
 
     @classmethod
     def desde_dict(cls, datos: dict) -> "EstadoCanal":
+        # Filtrar a los idiomas activos: si la config guardada trae
+        # los 12 de antes, el canal queda con es/pl/en sin que un
+        # admin tenga que reconfigurar nada.
+        idiomas = [i for i in (datos.get("idiomas") or [])
+                   if i in IDIOMAS_DISPONIBLES]
         return cls(
-            idiomas=list(datos.get("idiomas") or IDIOMAS_DEFECTO),
+            idiomas=idiomas or list(IDIOMAS_DEFECTO),
             estricto=bool(datos.get("estricto", False)),
             longitud_minima=int(datos.get("longitud_minima", LONGITUD_MINIMA_DEFECTO)),
             cadena=list(datos.get("cadena", [])),
