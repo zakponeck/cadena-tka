@@ -333,6 +333,37 @@ def procesar_jugada(estado: EstadoCanal, usuario_id: int, texto: str,
     )
 
 
+async def enviar_respuesta_jugada(mensaje, contenido: str,
+                                  valida: bool) -> bool:
+    """Reacciona Y publica la respuesta visible de una jugada.
+
+    Cada paso va en su propio try: si la reacción falla, el texto
+    se publica igual; si responder (reply) falla —p. ej. falta el
+    permiso Send Messages para el rol del bot en el canal— se
+    intenta publicar como mensaje normal del canal. Nunca deja la
+    jugada solo con la reacción sin avisar en los logs.
+    Devuelve True si el texto quedó publicado.
+    """
+    try:
+        await mensaje.add_reaction("✅" if valida else "❌")
+    except Exception as e:  # la reacción no debe bloquear el texto
+        print(f"No pude reaccionar a la jugada: {e!r}")
+    try:
+        await mensaje.reply(contenido, mention_author=False)
+        return True
+    except Exception as e:
+        print(f"No pude responder a la jugada ({e!r}); "
+              "intento mensaje normal en el canal")
+    try:
+        await mensaje.channel.send(contenido)
+        return True
+    except Exception as e:
+        print(f"ERROR: no pude publicar la respuesta de la jugada: {e!r}. "
+              "Revisa que el rol del bot tenga permiso de enviar "
+              "mensajes (Send Messages) en el canal de juego.")
+        return False
+
+
 # ---------------- Respuestas visibles estilo Chain Bot ----------------
 def formatear_respuesta_valida(idioma: str, resultado: ResultadoJugada,
                                estadisticas: EstadisticasUsuario) -> str:

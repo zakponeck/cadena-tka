@@ -10,7 +10,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from i18n import TEXTOS
 from juego import (IDIOMAS_DISPONIBLES, PALABRAS_INICIO, Diccionario,
                    EstadoCanal, EstadisticasUsuario, cargar_diccionarios,
-                   detectar_idioma_palabra, formatear_respuesta_invalida,
+                   detectar_idioma_palabra, enviar_respuesta_jugada,
+                   formatear_respuesta_invalida,
                    formatear_respuesta_valida, idioma_respuesta_para,
                    normalizar, procesar_jugada)
 from persistencia import Almacen
@@ -256,6 +257,135 @@ for idioma in IDIOMAS_DISPONIBLES:
     muestras = {dicc.palabra_inicio() for _ in range(60)}
     comprobar(f"{idioma}: primera palabra común 4-6 letras",
               muestras <= set(candidatas))
+
+# --- Bug 1: la jugada válida publica el texto, no solo la reacción ---
+import asyncio
+
+
+class _CanalFalso:
+    def __init__(self, falla=False):
+        self.enviados = []
+        self.falla = falla
+
+    async def send(self, contenido):
+        if self.falla:
+            raise RuntimeError("403 Missing Permissions")
+        self.enviados.append(contenido)
+
+
+class _MensajeFalso:
+    def __init__(self, falla_reaccion=False, falla_reply=False,
+                 falla_canal=False):
+        self.reacciones = []
+        self.respuestas = []
+        self.channel = _CanalFalso(falla=falla_canal)
+        self.falla_reaccion = falla_reaccion
+        self.falla_reply = falla_reply
+
+    async def add_reaction(self, emoji):
+        if self.falla_reaccion:
+            raise RuntimeError("403 Missing Permissions")
+        self.reacciones.append(emoji)
+
+    async def reply(self, contenido, mention_author=False):
+        if self.falla_reply:
+            raise RuntimeError("403 Missing Permissions")
+        self.respuestas.append(contenido)
+
+
+# Caso real reportado: cadena ["tierra"], jugada "amigo"
+estado_bug = EstadoCanal(cadena=["tierra"], ultimo_usuario=9)
+jugador_bug = EstadisticasUsuario()
+r = procesar_jugada(estado_bug, 1, "amigo", diccionarios, jugador_bug)
+texto_bug = formatear_respuesta_valida("es", r, jugador_bug)
+msg = _MensajeFalso()
+publicado = asyncio.run(enviar_respuesta_jugada(msg, texto_bug, True))
+comprobar("bug1: válida publica texto además de ✅",
+          publicado and msg.reacciones == ["✅"]
+          and msg.respuestas == ["✅ **amigo** · Cadena: 2 · "
+                                 "Siguiente letra: **O** · 🔥 racha 1 "
+                                 "· +5 pts"])
+msg = _MensajeFalso(falla_reply=True)
+publicado = asyncio.run(enviar_respuesta_jugada(msg, texto_bug, True))
+comprobar("bug1: si reply falla, publica mensaje normal en el canal",
+          publicado and msg.channel.enviados == [texto_bug])
+msg = _MensajeFalso(falla_reaccion=True)
+publicado = asyncio.run(enviar_respuesta_jugada(msg, texto_bug, True))
+comprobar("bug1: si la reacción falla, el texto se publica igual",
+          publicado and msg.respuestas == [texto_bug])
+msg = _MensajeFalso(falla_reply=True, falla_canal=True)
+publicado = asyncio.run(enviar_respuesta_jugada(msg, texto_bug, False))
+comprobar("bug1: sin permiso de enviar, devuelve False y reacciona ❌",
+          not publicado and msg.reacciones == ["❌"])
+
+# --- Bug 2: restauración de config+cadena desde snapshot simulado ---
+import tempfile
+
+
+class _AutorFalso:
+    def __init__(self, id):
+        self.id = id
+
+
+class _MensajeSnapshot:
+    def __init__(self, autor_id, content):
+        self.author = _AutorFalso(autor_id)
+        self.content = content
+
+
+# Almacén "antes del reinicio": canal activo con cadena en curso
+antes = Almacen(os.path.join(tempfile.mkdtemp(), "antes.sqlite"))
+canal_id = 1502136635700019471
+estado_antes = EstadoCanal(idiomas=["es", "en", "pl"], estricto=True,
+                           cadena=["tierra", "amigo"], ultimo_usuario=111,
+                           record=7)
+antes.canales[canal_id] = estado_antes
+antes.guardar_canal(canal_id)
+stats_antes = antes.obtener_usuario(111)
+stats_antes.puntos, stats_antes.racha_actual = 42, 3
+stats_antes.idioma_respuesta = "pl"
+antes.guardar_usuario(111)
+texto_snapshot = antes.texto_mensaje_fijado()
+
+# El snapshot quedó SIN fijar (pin sin permiso) entre mensajes ajenos,
+# incluido uno ajeno con el marcador: solo vale el del propio bot.
+bot_id = 1581287920277659748
+mensajes_canal = [
+    _MensajeSnapshot(999, "CADENA_TKA_STATS_V1\n```json\n"
+                          "{\"canales\":{}}\n```"),
+    _MensajeSnapshot(bot_id, "mensaje normal del bot"),
+    _MensajeSnapshot(bot_id, texto_snapshot),
+]
+encontrado, datos = Almacen.buscar_snapshot(mensajes_canal, bot_id)
+comprobar("bug2: encuentra el snapshot propio aunque no esté fijado",
+          encontrado is mensajes_canal[2] and datos is not None)
+comprobar("bug2: sin snapshot propio devuelve None",
+          Almacen.buscar_snapshot(mensajes_canal[:2], bot_id)
+          == (None, None))
+
+# Almacén "después del reinicio" (SQLite vacío, como en Render)
+despues = Almacen(os.path.join(tempfile.mkdtemp(), "despues.sqlite"))
+comprobar("bug2: tras reinicio el canal no existe antes de restaurar",
+          despues.obtener_canal(canal_id) is None)
+despues.restaurar_desde_snapshot(datos)
+restaurado = despues.obtener_canal(canal_id)
+comprobar("bug2: config del canal restaurada (idiomas y estricto)",
+          restaurado is not None
+          and restaurado.idiomas == ["es", "en", "pl"]
+          and restaurado.estricto is True)
+comprobar("bug2: cadena en curso restaurada",
+          restaurado.cadena == ["tierra", "amigo"]
+          and restaurado.ultimo_usuario == 111
+          and restaurado.record == 7)
+comprobar("bug2: estadísticas e idioma personal restaurados",
+          despues.usuarios[111].puntos == 42
+          and despues.usuarios[111].racha_actual == 3
+          and despues.usuarios[111].idioma_respuesta == "pl")
+# Y la cadena restaurada sigue jugable sin /cadena iniciar
+r = procesar_jugada(restaurado, 222, "oso", diccionarios,
+                    EstadisticasUsuario())
+comprobar("bug2: se puede seguir jugando tras restaurar", r.valida)
+
 
 print()
 if fallos:

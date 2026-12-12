@@ -19,7 +19,7 @@ from juego import IDIOMAS_DISPONIBLES, EstadoCanal, EstadisticasUsuario
 
 MARCADOR = "CADENA_TKA_STATS_V1"
 MAX_USUARIOS_SNAPSHOT = 100
-ESPERA_ENTRE_SINCRONIZACIONES = 30  # segundos
+ESPERA_ENTRE_SINCRONIZACIONES = 10  # segundos
 
 
 class Almacen:
@@ -119,6 +119,26 @@ class Almacen:
             self.conexion.execute("INSERT INTO usuarios VALUES (?, ?)",
                                   (uid, json.dumps(stats.a_dict())))
         self.conexion.commit()
+
+    @staticmethod
+    def buscar_snapshot(mensajes, autor_id: int):
+        """Busca el mensaje-snapshot propio entre mensajes del canal.
+
+        No exige que esté fijado: si el bot no tiene permiso de
+        fijar (Manage Messages) en el canal de estadísticas, el
+        snapshot queda como mensaje normal y aun así debe poder
+        restaurarse y editarse. Devuelve (mensaje, datos) o
+        (None, None).
+        """
+        for mensaje in mensajes:
+            autor = getattr(mensaje, "author", None)
+            if getattr(autor, "id", None) != autor_id:
+                continue
+            datos = Almacen.extraer_snapshot(
+                getattr(mensaje, "content", "") or "")
+            if datos is not None:
+                return mensaje, datos
+        return None, None
 
     @staticmethod
     def extraer_snapshot(texto_mensaje: str):

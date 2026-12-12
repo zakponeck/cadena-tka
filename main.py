@@ -27,7 +27,8 @@ from discord.ext import tasks
 
 from i18n import NOMBRES_IDIOMA, texto
 from juego import (IDIOMAS_DEFECTO, EstadoCanal, cargar_diccionarios,
-                   es_palabra_simple, formatear_respuesta_invalida,
+                   enviar_respuesta_jugada, es_palabra_simple,
+                   formatear_respuesta_invalida,
                    formatear_respuesta_valida, idioma_respuesta_para,
                    procesar_jugada)
 from persistencia import Almacen
@@ -43,6 +44,20 @@ bot = discord.Client(intents=intents)
 arbol = app_commands.CommandTree(bot)
 grupo = app_commands.Group(name="cadena", description="Juego de cadena de palabras de TKA")
 arbol.add_command(grupo)
+
+# Se activa cuando el arranque terminó de restaurar el snapshot.
+# Jugadas y comandos esperan a esto: si no, un /cadena reiniciar
+# justo tras un despliegue veía el almacén vacío y decía que el
+# canal no tenía el juego activo.
+RESTAURADO = asyncio.Event()
+
+
+async def esperar_restauracion():
+    if not RESTAURADO.is_set():
+        try:
+            await asyncio.wait_for(RESTAURADO.wait(), timeout=30)
+        except asyncio.TimeoutError:
+            print("La restauración tardó demasiado; sigo con lo que haya")
 
 
 def es_admin(interaccion: discord.Interaction) -> bool:
@@ -73,35 +88,62 @@ async def iniciar_web():
 
 
 # ---------------- Sincronización a mensaje fijado ----------------
-async def restaurar_desde_fijado():
+async def _canal_stats():
     if not STATS_CHANNEL_ID:
-        return
+        return None
     canal = bot.get_channel(STATS_CHANNEL_ID)
     if canal is None:
-        print("STATS_CHANNEL_ID no accesible; sigo solo con SQLite")
-        return
+        try:
+            canal = await bot.fetch_channel(STATS_CHANNEL_ID)
+        except discord.HTTPException as e:
+            print(f"STATS_CHANNEL_ID no accesible ({e}); sigo solo con SQLite")
+    return canal
+
+
+async def _buscar_mensaje_snapshot(canal):
+    """Mensaje-snapshot propio, fijado o no.
+
+    Antes solo se miraban los fijados: si fijar fallaba por falta
+    de permiso Manage Messages en el canal de estadísticas, el
+    snapshot nunca se restauraba tras un reinicio y cada reintento
+    de sincronización dejaba otro mensaje suelto. Ahora también se
+    busca en el historial reciente del canal.
+    """
+    candidatos = []
     try:
-        fijados = await canal.pins()
+        candidatos.extend(await canal.pins())
     except discord.HTTPException as e:
         print(f"No pude leer los fijados: {e}")
+    mensaje, datos = Almacen.buscar_snapshot(candidatos, bot.user.id)
+    if mensaje is not None:
+        return mensaje, datos
+    try:
+        historial = [m async for m in canal.history(limit=50)]
+    except discord.HTTPException as e:
+        print(f"No pude leer el historial de estadísticas: {e}")
+        return None, None
+    return Almacen.buscar_snapshot(historial, bot.user.id)
+
+
+async def restaurar_desde_fijado():
+    canal = await _canal_stats()
+    if canal is None:
         return
-    for mensaje in fijados:
-        if mensaje.author == bot.user:
-            datos = Almacen.extraer_snapshot(mensaje.content)
-            if datos:
-                ALMACEN.restaurar_desde_snapshot(datos)
-                print(f"Estadísticas restauradas del mensaje fijado "
-                      f"({len(ALMACEN.canales)} canales, "
-                      f"{len(ALMACEN.usuarios)} usuarios)")
-                return
-    print("Sin mensaje fijado de estadísticas todavía; empiezo con SQLite")
+    _mensaje, datos = await _buscar_mensaje_snapshot(canal)
+    if datos:
+        ALMACEN.restaurar_desde_snapshot(datos)
+        print(f"Estadísticas restauradas del snapshot "
+              f"({len(ALMACEN.canales)} canales, "
+              f"{len(ALMACEN.usuarios)} usuarios)")
+    else:
+        print("Sin snapshot de estadísticas todavía; empiezo con SQLite")
 
 
-@tasks.loop(seconds=15)
+@tasks.loop(seconds=5)
 async def sincronizar_fijado():
     if not STATS_CHANNEL_ID or not ALMACEN.toca_sincronizar():
         return
-    canal = bot.get_channel(STATS_CHANNEL_ID)
+    canal = await _canal_stats()
     if canal is None:
         return
     contenido = ALMACEN.texto_mensaje_fijado()
@@ -110,14 +152,19 @@ async def sincronizar_fijado():
         ALMACEN.marcar_sincronizado()
         return
     try:
-        fijados = await canal.pins()
-        propio = next((m for m in fijados if m.author == bot.user
-                       and Almacen.extraer_snapshot(m.content) is not None), None)
+        propio, _datos = await _buscar_mensaje_snapshot(canal)
         if propio:
             await propio.edit(content=contenido)
         else:
-            mensaje = await canal.send(contenido)
-            await mensaje.pin()
+            propio = await canal.send(contenido)
+        # Fijar es opcional: sin permiso Manage Messages el snapshot
+        # queda como mensaje normal y se encuentra por historial.
+        # Que fijar falle NO debe impedir marcar la sincronización.
+        try:
+            await propio.pin()
+        except discord.HTTPException as e:
+            print(f"No pude fijar el snapshot ({e}); queda sin fijar, "
+                  "se restaurará desde el historial del canal")
         ALMACEN.marcar_sincronizado()
     except discord.HTTPException as e:
         print(f"Error sincronizando estadísticas: {e}")
@@ -126,10 +173,19 @@ async def sincronizar_fijado():
 # ---------------- Juego en mensajes ----------------
 @bot.event
 async def on_ready():
-    await arbol.sync()
-    await restaurar_desde_fijado()
+    # Restaurar ANTES que nada: sincronizar comandos puede tardar y
+    # mientras tanto una jugada o un /cadena reiniciar verían el
+    # almacén vacío ("este canal no tiene el juego activo").
+    if not RESTAURADO.is_set():  # on_ready puede repetirse al reconectar
+        try:
+            await restaurar_desde_fijado()
+        except Exception as e:
+            print(f"Error restaurando el snapshot: {e!r}")
+        finally:
+            RESTAURADO.set()
     if not sincronizar_fijado.is_running():
         sincronizar_fijado.start()
+    await arbol.sync()
     print(f"Cadena TKA conectado como {bot.user} "
           f"(diccionarios: {', '.join(f'{i}={len(d)}' for i, d in DICCIONARIOS.items())})")
 
@@ -140,6 +196,7 @@ async def on_message(mensaje: discord.Message):
     # conversación (varias palabras) y comandos de otros bots.
     if mensaje.author.bot or not mensaje.guild:
         return
+    await esperar_restauracion()
     estado = ALMACEN.obtener_canal(mensaje.channel.id)
     if estado is None:
         return  # canal sin juego configurado
@@ -154,18 +211,22 @@ async def on_message(mensaje: discord.Message):
     ALMACEN.guardar_canal(mensaje.channel.id)
     ALMACEN.guardar_usuario(mensaje.author.id)
     idioma = idioma_para(mensaje.author.id, estado, resultado.idioma_palabra)
+    # Reacción Y texto visible siempre; cada paso con su propio
+    # try y respaldo (reply -> mensaje normal) para que la jugada
+    # nunca quede solo con la reacción.
     if resultado.valida:
-        await mensaje.add_reaction("✅")
-        await mensaje.reply(
-            formatear_respuesta_valida(idioma, resultado, stats),
-            mention_author=False)
+        await enviar_respuesta_jugada(
+            mensaje, formatear_respuesta_valida(idioma, resultado, stats),
+            valida=True)
     else:
-        await mensaje.add_reaction("❌")
-        await mensaje.reply(
-            formatear_respuesta_invalida(idioma, resultado, estado),
-            mention_author=False)
+        await enviar_respuesta_jugada(
+            mensaje, formatear_respuesta_invalida(idioma, resultado, estado),
+            valida=False)
         if resultado.cadena_rota:
-            await mensaje.channel.send(texto(idioma, "cadena_rota"))
+            try:
+                await mensaje.channel.send(texto(idioma, "cadena_rota"))
+            except discord.HTTPException as e:
+                print(f"No pude avisar la cadena rota: {e}")
 
 
 # ---------------- Comandos /cadena ----------------
@@ -205,6 +266,7 @@ async def _solo_admin(interaccion: discord.Interaction) -> bool:
 
 
 async def _estado_o_aviso(interaccion: discord.Interaction):
+    await esperar_restauracion()
     estado = ALMACEN.obtener_canal(interaccion.channel.id)
     if estado is None:
         await interaccion.response.send_message(
@@ -216,6 +278,7 @@ async def _estado_o_aviso(interaccion: discord.Interaction):
 @grupo.command(name="iniciar", description="Activa el juego en este canal y pone la primera palabra")
 @app_commands.describe(idiomas="Idiomas habilitados separados por coma (es,en,pl,ro,fr,de,pt,it,nl,tr,ru,uk). Defecto: todos")
 async def iniciar(interaccion: discord.Interaction, idiomas: str = ""):
+    await esperar_restauracion()
     if not await _solo_admin(interaccion):
         return
     elegidos = (_parsear_idiomas(idiomas) if idiomas
@@ -274,6 +337,7 @@ async def idioma(interaccion: discord.Interaction, idiomas: str):
 ])
 async def mi_idioma(interaccion: discord.Interaction,
                     idioma: app_commands.Choice[str]):
+    await esperar_restauracion()
     stats = ALMACEN.obtener_usuario(interaccion.user.id)
     stats.idioma_respuesta = "" if idioma.value == "auto" else idioma.value
     ALMACEN.guardar_usuario(interaccion.user.id)
@@ -316,6 +380,7 @@ async def reiniciar(interaccion: discord.Interaction):
 
 @grupo.command(name="reglas", description="Muestra las reglas del juego")
 async def reglas(interaccion: discord.Interaction):
+    await esperar_restauracion()
     estado = ALMACEN.obtener_canal(interaccion.channel.id)
     idioma = idioma_para(interaccion.user.id, estado)
     idiomas = (", ".join(NOMBRES_IDIOMA[i] for i in estado.idiomas)
@@ -333,6 +398,7 @@ async def reglas(interaccion: discord.Interaction):
 @app_commands.describe(jugador="Jugador a consultar (opcional)")
 async def racha(interaccion: discord.Interaction,
                 jugador: discord.Member = None):
+    await esperar_restauracion()
     objetivo = jugador or interaccion.user
     stats = ALMACEN.obtener_usuario(objetivo.id)
     estado = ALMACEN.obtener_canal(interaccion.channel.id)
@@ -354,6 +420,7 @@ async def racha(interaccion: discord.Interaction,
 
 @grupo.command(name="top", description="Tabla de líderes y récords de cadena")
 async def top(interaccion: discord.Interaction):
+    await esperar_restauracion()
     estado = ALMACEN.obtener_canal(interaccion.channel.id)
     idioma = idioma_para(interaccion.user.id, estado)
     embed = discord.Embed(title=texto(idioma, "top_titulo"), color=0xFFD700)
