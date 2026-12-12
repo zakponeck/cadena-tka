@@ -28,6 +28,8 @@ import random
 import unicodedata
 from dataclasses import dataclass, field
 
+from i18n import texto
+
 IDIOMAS_DISPONIBLES = ("es", "en", "pl", "ro", "fr", "de",
                        "pt", "it", "nl", "tr", "ru", "uk")
 # Un solo canal, idiomas mezclados: por defecto todos juntos.
@@ -66,6 +68,25 @@ def es_palabra_simple(texto: str) -> bool:
     return bool(t) and " " not in t and t.isalpha()
 
 
+# Primera palabra de la cadena: palabras comunes y bonitas de 4-6
+# letras por idioma (verificadas contra data/<idioma>.txt). Nada de
+# nombres propios raros tipo "doris" salidos del fondo del diccionario.
+PALABRAS_INICIO = {
+    "es": "luna flor libro gato agua fuego noche playa viento tierra casa perro".split(),
+    "en": "moon star river ocean forest apple house light dream garden".split(),
+    "pl": "rzeka woda ogien ziemia wiatr kwiat morze slonce drzewo ptak ryba niebo".split(),
+    "ro": "luna stea apa pamant vant floare carte mare soare padure noapte".split(),
+    "fr": "lune etoile ocean foret pomme maison reve jardin fleur soleil".split(),
+    "de": "mond stern fluss wasser feuer erde wind blume garten sonne nacht wald".split(),
+    "pt": "agua fogo terra vento flor livro praia noite oceano jardim".split(),
+    "it": "luna stella fiume acqua fuoco terra vento fiore libro notte".split(),
+    "nl": "maan ster rivier water vuur aarde wind bloem tuin nacht".split(),
+    "tr": "yildiz nehir ates toprak ruzgar cicek kitap deniz gunes gece orman".split(),
+    "ru": "луна звезда река вода огонь земля ветер цветок книга море солнце ночь".split(),
+    "uk": "місяць зірка річка вода вогонь земля вітер квітка книга море сонце".split(),
+}
+
+
 class Diccionario:
     """Conjunto de palabras normalizadas de un idioma."""
 
@@ -73,6 +94,15 @@ class Diccionario:
         self.idioma = idioma
         self.palabras = {normalizar(p) for p in palabras if p.strip()}
         self._lista = sorted(self.palabras)
+        # Orden de frecuencia del archivo (las listas vienen de más a
+        # menos frecuente): sirve de respaldo para la primera palabra.
+        self._orden = []
+        vistas = set()
+        for p in palabras:
+            n = normalizar(p)
+            if n and n not in vistas:
+                vistas.add(n)
+                self._orden.append(n)
 
     @classmethod
     def desde_archivo(cls, idioma: str, ruta: str) -> "Diccionario":
@@ -84,6 +114,20 @@ class Diccionario:
 
     def palabra_aleatoria(self, longitud_minima: int = 4) -> str:
         candidatas = [p for p in self._lista if len(p) >= longitud_minima]
+        return random.choice(candidatas or self._lista)
+
+    def palabra_inicio(self) -> str:
+        """Primera palabra de una cadena nueva: común, de 4-6 letras.
+
+        Sale de la lista curada PALABRAS_INICIO (filtrada contra este
+        diccionario); si un idioma no tiene lista, de las palabras más
+        frecuentes de 4-6 letras del archivo.
+        """
+        candidatas = [p for p in PALABRAS_INICIO.get(self.idioma, [])
+                      if 4 <= len(p) <= 6 and self.contiene(p)]
+        if not candidatas:
+            candidatas = [p for p in self._orden[:2000]
+                          if 4 <= len(p) <= 6 and p.isalpha()]
         return random.choice(candidatas or self._lista)
 
     def __len__(self):
@@ -187,6 +231,11 @@ class ResultadoJugada:
     letra_esperada: str = ""
     idioma_palabra: str = ""    # diccionario donde encajó la palabra
 
+    @property
+    def siguiente_letra(self) -> str:
+        """Letra con la que debe empezar la próxima palabra (si válida)."""
+        return self.palabra[-1] if self.valida and self.palabra else ""
+
 
 def detectar_idioma_palabra(palabra_normalizada: str, estado: EstadoCanal,
                             diccionarios: dict) -> str:
@@ -282,3 +331,41 @@ def procesar_jugada(estado: EstadoCanal, usuario_id: int, texto: str,
         longitud_cadena=estado.longitud_cadena, nuevo_record=nuevo_record,
         idioma_palabra=idioma_palabra,
     )
+
+
+# ---------------- Respuestas visibles estilo Chain Bot ----------------
+def formatear_respuesta_valida(idioma: str, resultado: ResultadoJugada,
+                               estadisticas: EstadisticasUsuario) -> str:
+    """Respuesta breve en el canal para CADA palabra válida.
+
+    Ejemplo (es): "✅ **sol** · Cadena: 5 · Siguiente letra: **L** ·
+    🔥 racha 3 · +3 pts"
+    """
+    respuesta = texto(
+        idioma, "jugada_valida", palabra=resultado.palabra,
+        longitud=resultado.longitud_cadena,
+        letra=resultado.siguiente_letra.upper(),
+        racha=estadisticas.racha_actual, puntos=resultado.puntos)
+    if resultado.nuevo_record and resultado.longitud_cadena >= 5:
+        respuesta += " " + texto(idioma, "record_corto")
+    return respuesta
+
+
+def formatear_respuesta_invalida(idioma: str, resultado: ResultadoJugada,
+                                 estado: EstadoCanal) -> str:
+    """Respuesta breve en el canal para CADA palabra inválida.
+
+    Ejemplo (es): "❌ **perro** — La palabra debe empezar con la
+    letra «a». Siguiente letra: **A**"
+    """
+    razon = texto(idioma, f"error_{resultado.motivo}",
+                  minimo=estado.longitud_minima,
+                  letra=resultado.letra_esperada)
+    # Letra que toca ahora: la esperada, o la última de la cadena si
+    # el error fue otro (repetida, diccionario, turno...).
+    letra = resultado.letra_esperada or (estado.ultima_letra or "")
+    if letra and not resultado.cadena_rota:
+        return texto(idioma, "jugada_invalida", palabra=resultado.palabra,
+                     razon=razon, letra=letra.upper())
+    return texto(idioma, "jugada_invalida_sin_letra",
+                 palabra=resultado.palabra, razon=razon)

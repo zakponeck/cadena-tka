@@ -27,7 +27,9 @@ from discord.ext import tasks
 
 from i18n import NOMBRES_IDIOMA, texto
 from juego import (IDIOMAS_DEFECTO, EstadoCanal, cargar_diccionarios,
-                   idioma_respuesta_para, procesar_jugada)
+                   es_palabra_simple, formatear_respuesta_invalida,
+                   formatear_respuesta_valida, idioma_respuesta_para,
+                   procesar_jugada)
 from persistencia import Almacen
 
 CARPETA = os.path.dirname(os.path.abspath(__file__))
@@ -134,14 +136,18 @@ async def on_ready():
 
 @bot.event
 async def on_message(mensaje: discord.Message):
+    # Ignora en silencio: otros bots, DMs, canales sin juego,
+    # conversación (varias palabras) y comandos de otros bots.
     if mensaje.author.bot or not mensaje.guild:
         return
     estado = ALMACEN.obtener_canal(mensaje.channel.id)
     if estado is None:
         return  # canal sin juego configurado
-    contenido = mensaje.content.strip()
-    if not contenido or " " in contenido:
-        return  # conversación normal, no es una jugada
+    contenido = mensaje.content.strip().strip("¡!¿?.,;:\"'()")
+    if not es_palabra_simple(contenido):
+        return  # no es un intento de jugada de una sola palabra
+    # Toda jugada de una palabra recibe reacción Y respuesta visible,
+    # estilo Word Chain Bot: nunca se queda callado.
     stats = ALMACEN.obtener_usuario(mensaje.author.id)
     resultado = procesar_jugada(estado, mensaje.author.id, contenido,
                                 DICCIONARIOS, stats)
@@ -150,25 +156,36 @@ async def on_message(mensaje: discord.Message):
     idioma = idioma_para(mensaje.author.id, estado, resultado.idioma_palabra)
     if resultado.valida:
         await mensaje.add_reaction("✅")
-        if resultado.nuevo_record and resultado.longitud_cadena >= 5:
-            await mensaje.channel.send(texto(
-                idioma, "nuevo_record", longitud=resultado.longitud_cadena))
-        elif resultado.longitud_cadena % 10 == 0:
-            await mensaje.channel.send(texto(
-                idioma, "hito_cadena", longitud=resultado.longitud_cadena,
-                letra=estado.ultima_letra))
+        await mensaje.reply(
+            formatear_respuesta_valida(idioma, resultado, stats),
+            mention_author=False)
     else:
         await mensaje.add_reaction("❌")
-        aviso = texto(idioma, f"error_{resultado.motivo}",
-                      minimo=estado.longitud_minima,
-                      letra=resultado.letra_esperada)
-        await mensaje.channel.send(f"{mensaje.author.mention} {aviso}",
-                                   delete_after=10)
+        await mensaje.reply(
+            formatear_respuesta_invalida(idioma, resultado, estado),
+            mention_author=False)
         if resultado.cadena_rota:
             await mensaje.channel.send(texto(idioma, "cadena_rota"))
 
 
 # ---------------- Comandos /cadena ----------------
+def _arrancar_cadena(estado: EstadoCanal) -> str:
+    """Reinicia la cadena con una primera palabra común y la devuelve."""
+    estado.reiniciar_cadena()
+    primera = DICCIONARIOS[estado.idioma_defecto].palabra_inicio()
+    estado.cadena = [primera]
+    return primera
+
+
+def _embed_inicio(idioma: str, estado: EstadoCanal, primera: str):
+    """Mensaje de inicio estilo Chain Bot: título, palabra, letra..."""
+    nombres = ", ".join(NOMBRES_IDIOMA[i] for i in estado.idiomas)
+    return discord.Embed(
+        description=texto(idioma, "cadena_iniciada", palabra=primera,
+                          letra=primera[-1].upper(), idiomas=nombres),
+        color=0x7FD4FF)
+
+
 def _parsear_idiomas(idiomas: str):
     elegidos = [i.strip().lower() for i in idiomas.split(",") if i.strip()]
     if not elegidos or any(i not in DICCIONARIOS for i in elegidos):
@@ -210,14 +227,11 @@ async def iniciar(interaccion: discord.Interaction, idiomas: str = ""):
         return
     estado = ALMACEN.obtener_canal(interaccion.channel.id) or EstadoCanal()
     estado.idiomas = elegidos
-    estado.reiniciar_cadena()
-    primera = DICCIONARIOS[estado.idioma_defecto].palabra_aleatoria()
-    estado.cadena = [primera]
+    primera = _arrancar_cadena(estado)
     ALMACEN.canales[interaccion.channel.id] = estado
     ALMACEN.guardar_canal(interaccion.channel.id)
-    await interaccion.response.send_message(texto(
-        idioma_para(interaccion.user.id, estado), "cadena_iniciada",
-        palabra=primera, letra=primera[-1]))
+    await interaccion.response.send_message(embed=_embed_inicio(
+        idioma_para(interaccion.user.id, estado), estado, primera))
 
 
 @grupo.command(name="idioma", description="Habilita/deshabilita idiomas de juego en este canal (admin)")
@@ -235,12 +249,10 @@ async def idioma(interaccion: discord.Interaction, idiomas: str):
                   idiomas=", ".join(DICCIONARIOS)), ephemeral=True)
         return
     estado.idiomas = elegidos
-    estado.reiniciar_cadena()
+    primera = _arrancar_cadena(estado)
     ALMACEN.guardar_canal(interaccion.channel.id)
-    nombres = ", ".join(NOMBRES_IDIOMA[i] for i in elegidos)
-    await interaccion.response.send_message(texto(
-        idioma_para(interaccion.user.id, estado),
-        "idiomas_canal_confirmacion", idiomas=nombres))
+    await interaccion.response.send_message(embed=_embed_inicio(
+        idioma_para(interaccion.user.id, estado), estado, primera))
 
 
 @grupo.command(name="mi-idioma", description="Elige el idioma en que el bot te responde a ti")
@@ -296,10 +308,10 @@ async def reiniciar(interaccion: discord.Interaction):
     estado = await _estado_o_aviso(interaccion)
     if estado is None:
         return
-    estado.reiniciar_cadena()
+    primera = _arrancar_cadena(estado)
     ALMACEN.guardar_canal(interaccion.channel.id)
-    await interaccion.response.send_message(texto(
-        idioma_para(interaccion.user.id, estado), "cadena_reiniciada"))
+    await interaccion.response.send_message(embed=_embed_inicio(
+        idioma_para(interaccion.user.id, estado), estado, primera))
 
 
 @grupo.command(name="reglas", description="Muestra las reglas del juego")

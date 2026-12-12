@@ -8,9 +8,10 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from i18n import TEXTOS
-from juego import (IDIOMAS_DISPONIBLES, Diccionario, EstadoCanal,
-                   EstadisticasUsuario, cargar_diccionarios,
-                   detectar_idioma_palabra, idioma_respuesta_para,
+from juego import (IDIOMAS_DISPONIBLES, PALABRAS_INICIO, Diccionario,
+                   EstadoCanal, EstadisticasUsuario, cargar_diccionarios,
+                   detectar_idioma_palabra, formatear_respuesta_invalida,
+                   formatear_respuesta_valida, idioma_respuesta_para,
                    normalizar, procesar_jugada)
 from persistencia import Almacen
 
@@ -183,6 +184,78 @@ comprobar("idioma personal sin puntos también se guarda",
           almacen2.usuarios[8].idioma_respuesta == "tr")
 comprobar("mensaje ajeno no es snapshot",
           Almacen.extraer_snapshot("hola mundo") is None)
+
+# --- Respuestas visibles estilo Chain Bot (válida e inválida) ---
+estado_ux = EstadoCanal(idiomas=["es"], record=10,
+                        cadena=["casa", "arena", "avion", "nube"],
+                        ultimo_usuario=9)
+jugador_ux = EstadisticasUsuario(racha_actual=2)
+r = procesar_jugada(estado_ux, 1, "elefante", diccionarios, jugador_ux)
+resp = formatear_respuesta_valida("es", r, jugador_ux)
+comprobar("válida es: formato exacto",
+          resp == "✅ **elefante** · Cadena: 5 · Siguiente letra: **E** "
+                  "· 🔥 racha 3 · +13 pts")
+estado_ux2 = EstadoCanal(idiomas=["es"], cadena=["casa"], ultimo_usuario=9)
+r = procesar_jugada(estado_ux2, 1, "perro", diccionarios,
+                    EstadisticasUsuario())
+resp = formatear_respuesta_invalida("es", r, estado_ux2)
+comprobar("inválida es: razón y letra que toca",
+          resp == "❌ **perro** — La palabra debe empezar con la letra "
+                  "«a». Siguiente letra: **A**")
+r = procesar_jugada(estado_ux2, 1, "axolotlzz", diccionarios,
+                    EstadisticasUsuario())
+resp = formatear_respuesta_invalida("es", r, estado_ux2)
+comprobar("inválida es (diccionario): también dice la letra",
+          resp.startswith("❌ **axolotlzz** —") and resp.endswith("**A**"))
+# En polaco, con la palabra y la letra en polaco
+estado_ux_pl = EstadoCanal(idiomas=["pl"], cadena=["dom", "morze"],
+                           ultimo_usuario=9)
+jugador_pl = EstadisticasUsuario()
+r = procesar_jugada(estado_ux_pl, 1, "elephantzz", diccionarios, jugador_pl)
+resp_pl_inv = formatear_respuesta_invalida("pl", r, estado_ux_pl)
+comprobar("inválida pl: formato polaco",
+          resp_pl_inv.startswith("❌ **elephantzz** —")
+          and "Następna litera: **E**" in resp_pl_inv)
+r = procesar_jugada(estado_ux_pl, 1, "ekran", diccionarios, jugador_pl)
+resp_pl = formatear_respuesta_valida("pl", r, jugador_pl)
+comprobar("válida pl: formato polaco",
+          resp_pl == "✅ **ekran** · Łańcuch: 3 · Następna litera: **N** "
+                     "· 🔥 seria 1 · +5 pkt")
+# Sin cadena (primera jugada fallida): sin letra que anunciar
+estado_vacio = EstadoCanal(idiomas=["es"])
+r = procesar_jugada(estado_vacio, 1, "zzzqq", diccionarios,
+                    EstadisticasUsuario())
+resp = formatear_respuesta_invalida("es", r, estado_vacio)
+comprobar("inválida sin cadena: no anuncia letra",
+          "Siguiente letra" not in resp)
+# Récord: se anuncia en la misma respuesta
+estado_rec = EstadoCanal(idiomas=["es"], record=4,
+                         cadena=["casa", "arena", "avion", "nube"],
+                         ultimo_usuario=9)
+jugador_rec = EstadisticasUsuario()
+r = procesar_jugada(estado_rec, 1, "elefante", diccionarios, jugador_rec)
+comprobar("récord en la respuesta válida",
+          formatear_respuesta_valida("es", r, jugador_rec)
+          .endswith("🏆 ¡Nuevo récord del canal!"))
+# Las claves nuevas existen en los 12 idiomas (ya cubierto arriba por
+# igualdad de claves) y el inicio trae palabra, letra e idiomas
+comprobar("inicio menciona mi-idioma en los 12",
+          all("/cadena mi-idioma" in t["cadena_iniciada"]
+              and "{palabra}" in t["cadena_iniciada"]
+              and "{letra}" in t["cadena_iniciada"]
+              and "{idiomas}" in t["cadena_iniciada"]
+              for t in TEXTOS.values()))
+
+# --- Primera palabra común de 4-6 letras (nada de "doris") ---
+for idioma in IDIOMAS_DISPONIBLES:
+    dicc = diccionarios[idioma]
+    candidatas = [p for p in PALABRAS_INICIO[idioma]
+                  if 4 <= len(p) <= 6 and dicc.contiene(p)]
+    comprobar(f"{idioma}: lista de inicio válida en diccionario",
+              len(candidatas) >= 8)
+    muestras = {dicc.palabra_inicio() for _ in range(60)}
+    comprobar(f"{idioma}: primera palabra común 4-6 letras",
+              muestras <= set(candidatas))
 
 print()
 if fallos:

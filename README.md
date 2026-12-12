@@ -14,6 +14,10 @@ actual:
   elige, responde en el idioma de su palabra.
 - **Diccionario real** (40.000 palabras frecuentes por idioma):
   las palabras inventadas no cuentan.
+- **Responde a cada jugada**, estilo Word Chain Bot: ✅ y mensaje
+  breve con la cadena, la siguiente letra, tu racha y tus puntos
+  si la palabra vale; ❌ con la razón y la letra que toca si no.
+  Nunca se queda callado ante una palabra en el canal de juego.
 - **Rachas personales** de aciertos, **puntos** por palabra y
   **récords** de cadena por canal y del servidor.
 - **Modo estricto** opcional por canal: un error rompe la cadena.
