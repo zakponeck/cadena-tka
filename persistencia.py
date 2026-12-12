@@ -15,7 +15,7 @@ import json
 import sqlite3
 import time
 
-from juego import EstadoCanal, EstadisticasUsuario
+from juego import IDIOMAS_DISPONIBLES, EstadoCanal, EstadisticasUsuario
 
 MARCADOR = "CADENA_TKA_STATS_V1"
 MAX_USUARIOS_SNAPSHOT = 100
@@ -86,6 +86,12 @@ class Almacen:
             "canales": {str(cid): estado.a_dict()
                         for cid, estado in self.canales.items()},
             "usuarios": {str(uid): stats.a_dict() for uid, stats in top},
+            # Preferencias de idioma de TODOS los que eligieron, en
+            # forma compacta, aunque no estén en el top de puntos.
+            "idiomas_usuarios": {
+                str(uid): stats.idioma_respuesta
+                for uid, stats in self.usuarios.items()
+                if stats.idioma_respuesta},
         }
         return json.dumps(datos, ensure_ascii=False, separators=(",", ":"))
 
@@ -101,6 +107,9 @@ class Almacen:
                         for cid, d in datos.get("canales", {}).items()}
         self.usuarios = {int(uid): EstadisticasUsuario.desde_dict(d)
                          for uid, d in datos.get("usuarios", {}).items()}
+        for uid, idioma in datos.get("idiomas_usuarios", {}).items():
+            self.obtener_usuario(int(uid)).idioma_respuesta = (
+                idioma if idioma in IDIOMAS_DISPONIBLES else "")
         self.conexion.execute("DELETE FROM canales")
         self.conexion.execute("DELETE FROM usuarios")
         for cid, estado in self.canales.items():

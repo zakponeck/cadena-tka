@@ -1,9 +1,12 @@
 """Cadena TKA — bot de cadena de palabras para el servidor TKA.
 
 Mejoras frente al Word Chain actual:
-- Español, inglés y polaco activos a la vez, cada canal con su(s)
-  idioma(s) configurable(s) por un admin.
-- Validación contra diccionario real (data/es.txt, en.txt, pl.txt).
+- UN solo canal de juego con 12 idiomas mezclados en la misma
+  cadena (es, en, pl, ro, fr, de, pt, it, nl, tr, ru, uk; un
+  admin puede deshabilitar los que no quiera).
+- Cada jugador elige su idioma de respuesta con /cadena mi-idioma;
+  si no eligió, el bot responde en el idioma de su palabra.
+- Validación contra diccionario real (data/<idioma>.txt).
 - Rachas personales, puntos por palabra y récords por canal y servidor.
 - Modo estricto opcional por canal (el error rompe la cadena).
 - Estadísticas sincronizadas a un mensaje fijado para sobrevivir
@@ -23,7 +26,8 @@ from discord import app_commands
 from discord.ext import tasks
 
 from i18n import NOMBRES_IDIOMA, texto
-from juego import IDIOMAS_DISPONIBLES, EstadoCanal, cargar_diccionarios, procesar_jugada
+from juego import (IDIOMAS_DEFECTO, EstadoCanal, cargar_diccionarios,
+                   idioma_respuesta_para, procesar_jugada)
 from persistencia import Almacen
 
 CARPETA = os.path.dirname(os.path.abspath(__file__))
@@ -44,8 +48,11 @@ def es_admin(interaccion: discord.Interaction) -> bool:
             if interaccion.guild else False)
 
 
-def idioma_canal(estado: EstadoCanal) -> str:
-    return estado.idiomas[0] if estado.idiomas else "es"
+def idioma_para(usuario_id: int, estado: EstadoCanal = None,
+                idioma_palabra: str = "") -> str:
+    """Idioma de respuesta para un jugador (personal > palabra > canal)."""
+    stats = ALMACEN.obtener_usuario(usuario_id)
+    return idioma_respuesta_para(stats, estado, idioma_palabra)
 
 
 # ---------------- Servidor web para Render/UptimeRobot ----------------
@@ -140,7 +147,7 @@ async def on_message(mensaje: discord.Message):
                                 DICCIONARIOS, stats)
     ALMACEN.guardar_canal(mensaje.channel.id)
     ALMACEN.guardar_usuario(mensaje.author.id)
-    idioma = idioma_canal(estado)
+    idioma = idioma_para(mensaje.author.id, estado, resultado.idioma_palabra)
     if resultado.valida:
         await mensaje.add_reaction("✅")
         if resultado.nuevo_record and resultado.longitud_cadena >= 5:
@@ -162,120 +169,151 @@ async def on_message(mensaje: discord.Message):
 
 
 # ---------------- Comandos /cadena ----------------
-@grupo.command(name="iniciar", description="Activa el juego en este canal y pone la primera palabra")
-@app_commands.describe(idiomas="Idioma(s) del canal: es, en, pl (separados por coma). Defecto: es")
-async def iniciar(interaccion: discord.Interaction, idiomas: str = "es"):
-    if not es_admin(interaccion):
-        await interaccion.response.send_message(
-            "Solo un administrador puede iniciar el juego en un canal.",
-            ephemeral=True)
-        return
+def _parsear_idiomas(idiomas: str):
     elegidos = [i.strip().lower() for i in idiomas.split(",") if i.strip()]
-    invalidos = [i for i in elegidos if i not in DICCIONARIOS]
-    if not elegidos or invalidos:
+    if not elegidos or any(i not in DICCIONARIOS for i in elegidos):
+        return None
+    return elegidos
+
+
+async def _solo_admin(interaccion: discord.Interaction) -> bool:
+    """True si es admin; si no, responde en su idioma y devuelve False."""
+    if es_admin(interaccion):
+        return True
+    estado = ALMACEN.obtener_canal(interaccion.channel.id)
+    await interaccion.response.send_message(
+        texto(idioma_para(interaccion.user.id, estado), "solo_admin"),
+        ephemeral=True)
+    return False
+
+
+async def _estado_o_aviso(interaccion: discord.Interaction):
+    estado = ALMACEN.obtener_canal(interaccion.channel.id)
+    if estado is None:
         await interaccion.response.send_message(
-            f"Idiomas válidos: {', '.join(DICCIONARIOS)}. "
-            f"Recibí: {idiomas}", ephemeral=True)
+            texto(idioma_para(interaccion.user.id), "canal_sin_juego"),
+            ephemeral=True)
+    return estado
+
+
+@grupo.command(name="iniciar", description="Activa el juego en este canal y pone la primera palabra")
+@app_commands.describe(idiomas="Idiomas habilitados separados por coma (es,en,pl,ro,fr,de,pt,it,nl,tr,ru,uk). Defecto: todos")
+async def iniciar(interaccion: discord.Interaction, idiomas: str = ""):
+    if not await _solo_admin(interaccion):
+        return
+    elegidos = (_parsear_idiomas(idiomas) if idiomas
+                else [i for i in IDIOMAS_DEFECTO if i in DICCIONARIOS])
+    if not elegidos:
+        await interaccion.response.send_message(
+            texto(idioma_para(interaccion.user.id), "idiomas_validos",
+                  idiomas=", ".join(DICCIONARIOS)), ephemeral=True)
         return
     estado = ALMACEN.obtener_canal(interaccion.channel.id) or EstadoCanal()
     estado.idiomas = elegidos
     estado.reiniciar_cadena()
-    primera = DICCIONARIOS[elegidos[0]].palabra_aleatoria()
+    primera = DICCIONARIOS[estado.idioma_defecto].palabra_aleatoria()
     estado.cadena = [primera]
     ALMACEN.canales[interaccion.channel.id] = estado
     ALMACEN.guardar_canal(interaccion.channel.id)
     await interaccion.response.send_message(texto(
-        elegidos[0], "cadena_iniciada", palabra=primera, letra=primera[-1]))
+        idioma_para(interaccion.user.id, estado), "cadena_iniciada",
+        palabra=primera, letra=primera[-1]))
 
 
-@grupo.command(name="idioma", description="Cambia el/los idioma(s) de juego de este canal (admin)")
-@app_commands.describe(idiomas="es, en, pl o varios separados por coma, p. ej. es,pl")
+@grupo.command(name="idioma", description="Habilita/deshabilita idiomas de juego en este canal (admin)")
+@app_commands.describe(idiomas="Idiomas que quedan habilitados, separados por coma, p. ej. es,en,pl,ro")
 async def idioma(interaccion: discord.Interaction, idiomas: str):
-    if not es_admin(interaccion):
-        await interaccion.response.send_message(
-            "Solo un administrador puede cambiar el idioma del canal.",
-            ephemeral=True)
+    if not await _solo_admin(interaccion):
         return
-    estado = ALMACEN.obtener_canal(interaccion.channel.id)
+    estado = await _estado_o_aviso(interaccion)
     if estado is None:
-        await interaccion.response.send_message(
-            "Este canal no tiene el juego activo. Usa /cadena iniciar.",
-            ephemeral=True)
         return
-    elegidos = [i.strip().lower() for i in idiomas.split(",") if i.strip()]
-    if not elegidos or any(i not in DICCIONARIOS for i in elegidos):
+    elegidos = _parsear_idiomas(idiomas)
+    if not elegidos:
         await interaccion.response.send_message(
-            f"Idiomas válidos: {', '.join(DICCIONARIOS)}.", ephemeral=True)
+            texto(idioma_para(interaccion.user.id, estado), "idiomas_validos",
+                  idiomas=", ".join(DICCIONARIOS)), ephemeral=True)
         return
     estado.idiomas = elegidos
     estado.reiniciar_cadena()
     ALMACEN.guardar_canal(interaccion.channel.id)
     nombres = ", ".join(NOMBRES_IDIOMA[i] for i in elegidos)
-    await interaccion.response.send_message(
-        f"Idioma(s) del canal: **{nombres}**. Cadena reiniciada; "
-        "cualquiera puede poner la primera palabra.")
+    await interaccion.response.send_message(texto(
+        idioma_para(interaccion.user.id, estado),
+        "idiomas_canal_confirmacion", idiomas=nombres))
+
+
+@grupo.command(name="mi-idioma", description="Elige el idioma en que el bot te responde a ti")
+@app_commands.describe(idioma="Tu idioma de respuesta, o auto para que responda en el idioma de tu palabra")
+@app_commands.choices(idioma=[
+    app_commands.Choice(name="Español", value="es"),
+    app_commands.Choice(name="English", value="en"),
+    app_commands.Choice(name="Polski", value="pl"),
+    app_commands.Choice(name="Română", value="ro"),
+    app_commands.Choice(name="Français", value="fr"),
+    app_commands.Choice(name="Deutsch", value="de"),
+    app_commands.Choice(name="Português", value="pt"),
+    app_commands.Choice(name="Italiano", value="it"),
+    app_commands.Choice(name="Nederlands", value="nl"),
+    app_commands.Choice(name="Türkçe", value="tr"),
+    app_commands.Choice(name="Русский", value="ru"),
+    app_commands.Choice(name="Українська", value="uk"),
+    app_commands.Choice(name="Automático / Auto", value="auto"),
+])
+async def mi_idioma(interaccion: discord.Interaction,
+                    idioma: app_commands.Choice[str]):
+    stats = ALMACEN.obtener_usuario(interaccion.user.id)
+    stats.idioma_respuesta = "" if idioma.value == "auto" else idioma.value
+    ALMACEN.guardar_usuario(interaccion.user.id)
+    estado = ALMACEN.obtener_canal(interaccion.channel.id)
+    if idioma.value == "auto":
+        respuesta = texto(idioma_para(interaccion.user.id, estado),
+                          "mi_idioma_auto")
+    else:
+        respuesta = texto(idioma.value, "mi_idioma_confirmacion")
+    await interaccion.response.send_message(respuesta, ephemeral=True)
 
 
 @grupo.command(name="modo", description="Activa o desactiva el modo estricto en este canal (admin)")
 @app_commands.describe(estricto="true: un error rompe la cadena; false: el error solo se marca")
 async def modo(interaccion: discord.Interaction, estricto: bool):
-    if not es_admin(interaccion):
-        await interaccion.response.send_message(
-            "Solo un administrador puede cambiar el modo.", ephemeral=True)
+    if not await _solo_admin(interaccion):
         return
-    estado = ALMACEN.obtener_canal(interaccion.channel.id)
+    estado = await _estado_o_aviso(interaccion)
     if estado is None:
-        await interaccion.response.send_message(
-            "Este canal no tiene el juego activo. Usa /cadena iniciar.",
-            ephemeral=True)
         return
     estado.estricto = estricto
     ALMACEN.guardar_canal(interaccion.channel.id)
-    await interaccion.response.send_message(
-        "Modo estricto **activado**: un error rompe la cadena. 💥"
-        if estricto else
-        "Modo estricto **desactivado**: el error se marca y la cadena sigue.")
+    await interaccion.response.send_message(texto(
+        idioma_para(interaccion.user.id, estado),
+        "modo_estricto_on" if estricto else "modo_estricto_off"))
 
 
 @grupo.command(name="reiniciar", description="Reinicia la cadena de este canal (admin)")
 async def reiniciar(interaccion: discord.Interaction):
-    if not es_admin(interaccion):
-        await interaccion.response.send_message(
-            "Solo un administrador puede reiniciar la cadena.", ephemeral=True)
+    if not await _solo_admin(interaccion):
         return
-    estado = ALMACEN.obtener_canal(interaccion.channel.id)
+    estado = await _estado_o_aviso(interaccion)
     if estado is None:
-        await interaccion.response.send_message(
-            "Este canal no tiene el juego activo. Usa /cadena iniciar.",
-            ephemeral=True)
         return
     estado.reiniciar_cadena()
     ALMACEN.guardar_canal(interaccion.channel.id)
-    await interaccion.response.send_message(
-        texto(idioma_canal(estado), "cadena_reiniciada"))
+    await interaccion.response.send_message(texto(
+        idioma_para(interaccion.user.id, estado), "cadena_reiniciada"))
 
 
 @grupo.command(name="reglas", description="Muestra las reglas del juego")
 async def reglas(interaccion: discord.Interaction):
     estado = ALMACEN.obtener_canal(interaccion.channel.id)
+    idioma = idioma_para(interaccion.user.id, estado)
     idiomas = (", ".join(NOMBRES_IDIOMA[i] for i in estado.idiomas)
-               if estado else "sin activar en este canal")
+               if estado else texto(idioma, "sin_activar"))
     minimo = estado.longitud_minima if estado else 3
     estricto = "sí 💥" if estado and estado.estricto else "no"
-    embed = discord.Embed(title="🔗 Cadena TKA — Reglas", color=0x7FD4FF)
-    embed.description = (
-        f"• Escribe una palabra que empiece con la **última letra** de la anterior.\n"
-        f"• Sin repetir palabras en la misma cadena.\n"
-        f"• No puedes jugar dos veces seguidas.\n"
-        f"• Mínimo **{minimo} letras** y debe existir en el diccionario "
-        f"(palabras inventadas no cuentan).\n"
-        f"• Los acentos no importan (á = a, ż = z, ł = l), pero la **ñ** "
-        f"es distinta de la n.\n"
-        f"• Puntos: 1 por letra, +5 si la palabra tiene 8+ letras.\n"
-        f"• Un error corta tu racha personal.\n\n"
-        f"**Este canal:** idiomas {idiomas} · modo estricto: {estricto}\n"
-        f"Comandos: /cadena racha · /cadena top"
-    )
+    embed = discord.Embed(title=texto(idioma, "reglas_titulo"),
+                          color=0x7FD4FF)
+    embed.description = texto(idioma, "reglas", minimo=minimo,
+                              idiomas=idiomas, estricto=estricto)
     await interaccion.response.send_message(embed=embed)
 
 
@@ -286,36 +324,43 @@ async def racha(interaccion: discord.Interaction,
     objetivo = jugador or interaccion.user
     stats = ALMACEN.obtener_usuario(objetivo.id)
     estado = ALMACEN.obtener_canal(interaccion.channel.id)
+    idioma = idioma_para(interaccion.user.id, estado)
     lineas = [
         f"**{objetivo.display_name}**",
-        f"🔥 Racha actual: **{stats.racha_actual}** aciertos seguidos",
-        f"⭐ Mejor racha: **{stats.mejor_racha}**",
-        f"🏅 Puntos: **{stats.puntos}**",
-        f"✅ Aciertos: {stats.aciertos} · ❌ Errores: {stats.errores}",
+        texto(idioma, "racha_actual", valor=stats.racha_actual),
+        texto(idioma, "mejor_racha", valor=stats.mejor_racha),
+        texto(idioma, "puntos", valor=stats.puntos),
+        texto(idioma, "aciertos_errores",
+              aciertos=stats.aciertos, errores=stats.errores),
     ]
     if estado:
-        lineas.append(
-            f"🔗 Cadena actual del canal: **{estado.longitud_cadena}** "
-            f"(récord: {estado.record})")
+        lineas.append(texto(idioma, "cadena_canal",
+                            longitud=estado.longitud_cadena,
+                            record=estado.record))
     await interaccion.response.send_message("\n".join(lineas))
 
 
 @grupo.command(name="top", description="Tabla de líderes y récords de cadena")
 async def top(interaccion: discord.Interaction):
-    embed = discord.Embed(title="🏆 Cadena TKA — Líderes", color=0xFFD700)
+    estado = ALMACEN.obtener_canal(interaccion.channel.id)
+    idioma = idioma_para(interaccion.user.id, estado)
+    embed = discord.Embed(title=texto(idioma, "top_titulo"), color=0xFFD700)
     medallas = ["🥇", "🥈", "🥉"]
     lineas = []
     for posicion, (user_id, stats) in enumerate(ALMACEN.top_usuarios(10), 1):
         marca = medallas[posicion - 1] if posicion <= 3 else f"{posicion}."
-        lineas.append(f"{marca} <@{user_id}> — **{stats.puntos}** puntos "
-                      f"(mejor racha {stats.mejor_racha})")
-    embed.description = "\n".join(lineas) or "Todavía no hay puntos. ¡A jugar!"
-    estado = ALMACEN.obtener_canal(interaccion.channel.id)
+        lineas.append(texto(idioma, "top_linea", marca=marca, user_id=user_id,
+                            puntos=stats.puntos,
+                            mejor_racha=stats.mejor_racha))
+    embed.description = "\n".join(lineas) or texto(idioma, "top_vacio")
     if estado:
-        embed.add_field(name="Récord de este canal",
-                        value=f"{estado.record} palabras", inline=True)
-    embed.add_field(name="Récord del servidor",
-                    value=f"{ALMACEN.record_servidor()} palabras", inline=True)
+        embed.add_field(name=texto(idioma, "record_canal"),
+                        value=texto(idioma, "palabras", valor=estado.record),
+                        inline=True)
+    embed.add_field(name=texto(idioma, "record_servidor"),
+                    value=texto(idioma, "palabras",
+                                valor=ALMACEN.record_servidor()),
+                    inline=True)
     await interaccion.response.send_message(embed=embed)
 
 
